@@ -1,0 +1,23 @@
+{
+  "label": "fio-numjobs-ungrouped-json",
+  "argv": [
+    "fio",
+    "--name=par",
+    "--rw=randread",
+    "--bs=4k",
+    "--size=8M",
+    "--runtime=2",
+    "--time_based",
+    "--ioengine=posixaio",
+    "--numjobs=3",
+    "--output-format=json"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 2.196,
+  "captured_at": "2026-12-18T01:01:26-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "fio-3.43",
+  "capture": "pipe"
+}

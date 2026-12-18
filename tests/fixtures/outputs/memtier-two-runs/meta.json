@@ -1,0 +1,26 @@
+{
+  "label": "memtier-two-runs",
+  "argv": [
+    "memtier_benchmark",
+    "-s",
+    "127.0.0.1",
+    "-p",
+    "6391",
+    "-t",
+    "1",
+    "-c",
+    "4",
+    "--test-time=2",
+    "-x",
+    "2",
+    "--hide-histogram"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 5.03,
+  "captured_at": "2026-12-18T01:01:21-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "memtier_benchmark v=2.6.2 sha=00000000:0 bits=64 libevent=2.1.13-stable openssl=OpenSSL 4.1.1 1 Dec 2026 prometheus=yes\nCopyright (C) 2011-2026 Redis Ltd.\nThis is free software.  You may redistribute copies of it under the terms of\nthe GNU General Public License <http://www.gnu.org/licenses/gpl.html>.\nThere is NO WARRANTY, to the extent permitted by law.",
+  "capture": "pipe"
+}

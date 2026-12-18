@@ -1,0 +1,5 @@
+ LPUSH: rps=0.0 (overall: 0.0) avg_msec=0.000 (overall: 0.000)                                                              LPUSH: 111731.84 requests per second, p50=0.247 msec
+ LPUSH (needed to benchmark LRANGE): rps=32040.0 (overall: 116087.0) avg_msec=0.274 (overall: 0.274)                                                                                                    LPUSH (needed to benchmark LRANGE): 116279.06 requests per second, p50=0.247 msec
+ LRANGE_100 (first 100 elements): rps=41721.1 (overall: 71238.1) avg_msec=0.368 (overall: 0.368)                                                                                                LRANGE_100 (first 100 elements): 73529.41 requests per second, p50=0.359 msec
+ MSET (10 keys): rps=60264.0 (overall: 121500.0) avg_msec=0.335 (overall: 0.335)                                                                                MSET (10 keys): 123456.79 requests per second, p50=0.295 msec
+

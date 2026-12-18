@@ -19,6 +19,12 @@ Real benchmark output that benchtab's metric readers (T5), result-file reading (
 | `sysbench-oltp-rw` | sysbench 1.0.20 | Sectioned report; units in headers (`Latency (ms):`); `total:` under a sub-section |
 | `sysbench-oltp-rw-interval` | sysbench | `--report-interval` lines plus `--percentile=99` |
 | `sysbench-cpu`, `sysbench-memory` | sysbench | Non-OLTP report shapes |
+| `sysbench-fileio` | sysbench | File I/O report: `reads/s`, `read, MiB/s` |
+| `memtier-two-runs` | memtier_benchmark | `--run-count 2`: best, worst and average tables |
+| `redis-benchmark-lists` | redis-benchmark | Names with notes: `LRANGE_100 (first 100 elements)`, `LPUSH (needed to benchmark LRANGE)` |
+| `redis-benchmark-custom` | redis-benchmark | `--csv` for a custom two-word command |
+| `fio-numjobs-ungrouped`, `-json` | fio | `--numjobs=3` without `--group_reporting`: three results with one name |
+| `time-l-macos` | macOS `time -l` | Resource report on stderr next to a program's own `name=value` line |
 
 ## Synthetic (invented numbers, published formats)
 | Fixture | Why synthetic | Format source |

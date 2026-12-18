@@ -59,8 +59,8 @@ def _lookup_unit(unit: str) -> tuple[str, float] | None:
         return "ms", _TIME[unit]
     if unit in _DATA:
         return "MB", _DATA[unit]
-    if unit == "%":
-        return "%", 1
+    if unit in ("%", "x"):
+        return unit, 1
     if m := re.fullmatch(r"([kKMG]?)([A-Za-z]{3,4})", unit):
         if base := _RATE_WORDS.get(m[2].lower()):
             return f"{base}/s", _PREFIX[m[1]]
@@ -76,6 +76,10 @@ def _lookup_unit(unit: str) -> tuple[str, float] | None:
     if amount[0] in _PREFIX and amount[1:].strip() in _COUNTED:
         return f"{_COUNTED[amount[1:].strip()]}/s", _PREFIX[amount[0]]
     return (f"{amount}/s", 1) if re.fullmatch(r"[A-Za-z]+", amount) else None
+
+
+def is_known_unit(unit: str) -> bool:
+    return _lookup_unit(unit) is not None
 
 
 def to_display(value: float, unit: str | None) -> tuple[float, str | None]:

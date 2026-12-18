@@ -1,0 +1,18 @@
+{
+  "label": "time-l-macos",
+  "argv": [
+    "/usr/bin/time",
+    "-l",
+    "python3",
+    "-c",
+    "print(\"ops_per_sec=1234.5\")"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 0.017,
+  "captured_at": "2026-12-18T01:01:28-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": null,
+  "capture": "pipe"
+}

@@ -1,0 +1,20 @@
+{
+  "label": "sysbench-fileio",
+  "argv": [
+    "sysbench",
+    "fileio",
+    "--file-num=4",
+    "--file-total-size=32M",
+    "--file-test-mode=rndrw",
+    "--time=2",
+    "run"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 2.014,
+  "captured_at": "2026-12-18T01:01:28-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "sysbench 1.0.20",
+  "capture": "pipe"
+}
