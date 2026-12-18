@@ -1,0 +1,25 @@
+{
+  "label": "sysbench-oltp-rw",
+  "argv": [
+    "sysbench",
+    "oltp_read_write",
+    "--db-driver=pgsql",
+    "--pgsql-host=/private/tmp/claude-501/s/170440875567/scratchpad/bench",
+    "--pgsql-port=5440",
+    "--pgsql-user=bench",
+    "--pgsql-db=bench",
+    "--tables=2",
+    "--table-size=20000",
+    "--threads=4",
+    "--time=10",
+    "run"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 10.683,
+  "captured_at": "2026-12-18T00:04:15-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "sysbench 1.0.20",
+  "capture": "pipe"
+}

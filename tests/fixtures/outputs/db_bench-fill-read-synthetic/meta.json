@@ -1,0 +1,8 @@
+{
+  "label": "db_bench-fill-read-synthetic",
+  "synthetic": true,
+  "source": "Hand-made with invented numbers. Result-line and histogram-summary formats copied from real committed db_bench output found via GitHub code search (2026-12-18); header block reconstructed from memory of db_bench output [unverified]. Replace with a real run when db_bench is available.",
+  "argv": ["./db_bench", "--benchmarks=fillrandom,readrandom", "--num=1000000", "--histogram=1"],
+  "exit_code": 0,
+  "capture": "pipe"
+}

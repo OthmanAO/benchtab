@@ -1,0 +1,21 @@
+{
+  "label": "redis-benchmark-csv",
+  "argv": [
+    "redis-benchmark",
+    "-p",
+    "6390",
+    "-n",
+    "50000",
+    "-t",
+    "set,get",
+    "--csv"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 0.83,
+  "captured_at": "2026-12-18T00:03:22-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "redis-benchmark 8.12.2",
+  "capture": "pipe"
+}

@@ -1,0 +1,8 @@
+{
+  "label": "ycsb-workloada-synthetic",
+  "synthetic": true,
+  "source": "Hand-made with invented numbers. [OVERALL]/[OP] line shapes (including the missing space after the first comma) copied from the YCSB wiki 'Running a Workload' example (2026-12-18); microsecond metric names, Return=OK, GC lines and the stderr status format reconstructed from memory of recent YCSB versions [unverified]. Replace with a real run when YCSB is available.",
+  "argv": ["./bin/ycsb", "run", "basic", "-P", "workloads/workloada", "-s"],
+  "exit_code": 0,
+  "capture": "pipe"
+}

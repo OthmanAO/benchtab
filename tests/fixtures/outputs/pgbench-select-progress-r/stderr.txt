@@ -1,0 +1,6 @@
+starting vacuum...end.
+progress: 2.0 s, 162526.5 tps, lat 0.047 ms stddev 0.019, 0 failed
+progress: 4.0 s, 161759.4 tps, lat 0.047 ms stddev 0.019, 0 failed
+progress: 6.0 s, 163015.1 tps, lat 0.047 ms stddev 0.019, 0 failed
+progress: 8.0 s, 163460.5 tps, lat 0.047 ms stddev 0.019, 0 failed
+progress: 10.0 s, 156555.8 tps, lat 0.049 ms stddev 0.031, 0 failed

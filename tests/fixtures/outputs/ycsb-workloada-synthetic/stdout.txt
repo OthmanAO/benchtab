@@ -1,0 +1,24 @@
+[OVERALL], RunTime(ms), 10110
+[OVERALL],Throughput(ops/sec), 98.91196834817013
+[TOTAL_GCS_G1_Young_Generation], Count, 3
+[TOTAL_GC_TIME_G1_Young_Generation], Time(ms), 12
+[CLEANUP], Operations, 1
+[CLEANUP], AverageLatency(us), 1205.0
+[CLEANUP], MinLatency(us), 1205
+[CLEANUP], MaxLatency(us), 1205
+[CLEANUP], 95thPercentileLatency(us), 1205
+[CLEANUP], 99thPercentileLatency(us), 1205
+[READ], Operations, 509
+[READ], AverageLatency(us), 412.7
+[READ], MinLatency(us), 120
+[READ], MaxLatency(us), 9871
+[READ], 95thPercentileLatency(us), 811
+[READ], 99thPercentileLatency(us), 1603
+[READ], Return=OK, 509
+[UPDATE], Operations, 491
+[UPDATE], AverageLatency(us), 54.98
+[UPDATE], MinLatency(us), 21
+[UPDATE], MaxLatency(us), 702
+[UPDATE], 95thPercentileLatency(us), 104
+[UPDATE], 99thPercentileLatency(us), 233
+[UPDATE], Return=OK, 491

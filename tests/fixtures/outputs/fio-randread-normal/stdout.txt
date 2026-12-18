@@ -1,0 +1,32 @@
+randread: (g=0): rw=randread, bs=(R) 4096B-4096B, (W) 4096B-4096B, (T) 4096B-4096B, ioengine=posixaio, iodepth=4
+fio-3.43
+Starting 1 process
+randread: Laying out IO file (1 file / 64MiB)
+
+randread: (groupid=0, jobs=1): err= 0: pid=37177: Fri Dec 18 00:02:26 2026
+  read: IOPS=100.0k, BW=390MiB/s (409MB/s)(3124MiB/8001msec)
+    slat (nsec): min=0, max=172000, avg=1277.99, stdev=1114.45
+    clat (nsec): min=0, max=49155k, avg=37618.93, stdev=191124.89
+     lat (nsec): min=1000, max=49156k, avg=38896.92, stdev=191100.73
+    clat percentiles (nsec):
+     |  1.00th=[   1004],  5.00th=[   2008], 10.00th=[   4016],
+     | 20.00th=[   5024], 30.00th=[   5024], 40.00th=[   5984],
+     | 50.00th=[   7008], 60.00th=[   9024], 70.00th=[  11968],
+     | 80.00th=[  91648], 90.00th=[ 115200], 95.00th=[ 132096],
+     | 99.00th=[ 193536], 99.50th=[ 261120], 99.90th=[ 391168],
+     | 99.95th=[1417216], 99.99th=[6324224]
+   bw (  KiB/s): min=36809, max=477996, per=99.59%, avg=398214.53, stdev=106991.32, samples=15
+   iops        : min= 9202, max=119499, avg=99553.40, stdev=26747.82, samples=15
+  lat (nsec)   : 2=0.08%
+  lat (usec)   : 2=1.84%, 4=6.37%, 10=54.61%, 20=11.15%, 50=1.31%
+  lat (usec)   : 100=5.91%, 250=18.19%, 500=0.48%, 750=0.01%, 1000=0.01%
+  lat (msec)   : 2=0.01%, 4=0.01%, 10=0.04%, 50=0.01%
+  cpu          : usr=10.62%, sys=80.03%, ctx=1415482, majf=0, minf=8
+  IO depths    : 1=2.0%, 2=31.4%, 4=66.6%, 8=0.0%, 16=0.0%, 32=0.0%, >=64=0.0%
+     submit    : 0=0.0%, 4=100.0%, 8=0.0%, 16=0.0%, 32=0.0%, 64=0.0%, >=64=0.0%
+     complete  : 0=0.0%, 4=100.0%, 8=0.0%, 16=0.0%, 32=0.0%, 64=0.0%, >=64=0.0%
+     issued rwts: total=799779,0,0,0 short=0,0,0,0 dropped=0,0,0,0
+     latency   : target=0.00ns, window=0.00ns, percentile=100.00%, depth=4
+
+Run status group 0 (all jobs):
+   READ: bw=390MiB/s (409MB/s), 390MiB/s-390MiB/s (409MB/s-409MB/s), io=3124MiB (3276MB), run=8001-8001msec

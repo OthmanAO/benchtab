@@ -1,0 +1,27 @@
+{
+  "label": "pgbench-tpcb",
+  "argv": [
+    "/opt/homebrew/opt/postgresql@17/bin/pgbench",
+    "-h",
+    "/private/tmp/claude-501/s/170440875567/scratchpad/bench",
+    "-p",
+    "5440",
+    "-U",
+    "bench",
+    "-c",
+    "4",
+    "-j",
+    "2",
+    "-T",
+    "10",
+    "bench"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 10.014,
+  "captured_at": "2026-12-18T00:03:53-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "pgbench (PostgreSQL) 17.12 (Homebrew)",
+  "capture": "pipe"
+}

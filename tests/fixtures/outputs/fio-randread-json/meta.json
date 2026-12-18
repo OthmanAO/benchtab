@@ -1,0 +1,24 @@
+{
+  "label": "fio-randread-json",
+  "argv": [
+    "fio",
+    "--name=randread",
+    "--rw=randread",
+    "--bs=4k",
+    "--size=64M",
+    "--runtime=8",
+    "--time_based",
+    "--ioengine=posixaio",
+    "--iodepth=4",
+    "--directory=/private/tmp/claude-501/s/170440875567/scratchpad/bench/fio",
+    "--output-format=json"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 8.243,
+  "captured_at": "2026-12-18T00:02:45-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "fio-3.43",
+  "capture": "pipe"
+}

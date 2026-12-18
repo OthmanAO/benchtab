@@ -1,0 +1,28 @@
+Set seed to 1797600000000000 because --seed was 0
+Initializing RocksDB Options from the specified file
+Initializing RocksDB Options from command-line flags
+Keys:       16 bytes each (+ 0 bytes user-defined timestamp)
+Values:     100 bytes each (50 bytes after compression)
+Entries:    1000000
+Prefix:    0 bytes
+Keys per prefix:    0
+RawSize:    110.6 MB (estimated)
+FileSize:   62.9 MB (estimated)
+Write rate: 0 bytes/second
+Read rate: 0 ops/second
+Compression: Snappy
+Compression sampling rate: 0
+Memtablerep: SkipListFactory
+Perf Level: 1
+------------------------------------------------
+DB path: [/tmp/rocksdbtest/dbbench]
+fillrandom   :       4.871 micros/op 205297 ops/sec 4.871 seconds 1000000 operations;   22.7 MB/s
+Microseconds per write:
+Count: 1000000 Average: 4.8712  StdDev: 12.04
+Min: 1  Median: 3.9817  Max: 9811
+DB path: [/tmp/rocksdbtest/dbbench]
+readrandom   :       2.104 micros/op 475285 ops/sec 2.104 seconds 1000000 operations;   52.6 MB/s (1000000 of 1000000 found)
+
+Microseconds per read:
+Count: 1000000 Average: 2.1040  StdDev: 3.37
+Min: 0  Median: 1.8423  Max: 2210

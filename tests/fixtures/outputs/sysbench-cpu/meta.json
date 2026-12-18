@@ -1,0 +1,18 @@
+{
+  "label": "sysbench-cpu",
+  "argv": [
+    "sysbench",
+    "cpu",
+    "--threads=4",
+    "--time=8",
+    "run"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 8.01,
+  "captured_at": "2026-12-18T00:04:33-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "sysbench 1.0.20",
+  "capture": "pipe"
+}

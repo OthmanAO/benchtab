@@ -1,0 +1,15 @@
+{
+  "label": "fio-jobfile-two-jobs",
+  "argv": [
+    "fio",
+    "/private/tmp/claude-501/s/170440875567/scratchpad/bench/mixed.fio"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 6.317,
+  "captured_at": "2026-12-18T00:02:59-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "fio-3.43",
+  "capture": "pipe"
+}

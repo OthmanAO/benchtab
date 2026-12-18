@@ -1,0 +1,31 @@
+{
+  "label": "pgbench-select-progress-r",
+  "argv": [
+    "/opt/homebrew/opt/postgresql@17/bin/pgbench",
+    "-h",
+    "/private/tmp/claude-501/s/170440875567/scratchpad/bench",
+    "-p",
+    "5440",
+    "-U",
+    "bench",
+    "-S",
+    "-c",
+    "8",
+    "-j",
+    "4",
+    "-T",
+    "10",
+    "-P",
+    "2",
+    "-r",
+    "bench"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 10.018,
+  "captured_at": "2026-12-18T00:04:03-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "pgbench (PostgreSQL) 17.12 (Homebrew)",
+  "capture": "pipe"
+}

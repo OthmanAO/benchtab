@@ -1,0 +1,4 @@
+Loading workload...
+Starting test.
+2026-12-18 10:00:00:000 0 sec: 0 operations; est completion in 0 second 
+2026-12-18 10:00:10:110 10 sec: 1000 operations; 98.9 current ops/sec; [READ: Count=509, Max=9871, Min=120, Avg=412.7, 90=702, 99=1603, 99.9=9871, 99.99=9871] [UPDATE: Count=491, Max=702, Min=21, Avg=54.98, 90=96, 99=233, 99.9=702, 99.99=702] 

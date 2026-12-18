@@ -1,0 +1,21 @@
+{
+  "label": "redis-benchmark-quiet",
+  "argv": [
+    "redis-benchmark",
+    "-p",
+    "6390",
+    "-q",
+    "-n",
+    "100000",
+    "-t",
+    "set,get,lpush"
+  ],
+  "exit_code": 0,
+  "interrupted": false,
+  "wall_seconds": 2.279,
+  "captured_at": "2026-12-18T00:03:20-0600",
+  "os": "Darwin",
+  "machine": "arm64",
+  "tool_version": "redis-benchmark 8.12.2",
+  "capture": "pipe"
+}
