@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "benchtab"
+version = "0.0.1"
+description = "A self-filling results table for benchmark runs: wrap any command, get one comparable table."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["rich>=13"]
+classifiers = [
+  "Environment :: Console",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+benchtab = "benchtab.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/benchtab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
