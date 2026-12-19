@@ -19,6 +19,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -30,7 +31,7 @@ from . import ENV_PREFIX, NON_GIT_STORE_DIRNAME, SCHEMA_VERSION, STORE_DIRNAME
 from .parse import scrub
 
 OUTPUT_BLOBS = ("stdout", "stderr")  # the only blobs `gc --older-than` may delete
-BLOBS = (*OUTPUT_BLOBS, "diff", "untracked.json", "untracked.tar")
+_BLOB = re.compile(r"stdout|stderr|diff(\.[\w-]+)?|untracked\.(json|tar)")  # diff.<name>: an extra --repo
 ENV_BLOB = "env.json"
 STALE_TMP_SECONDS = 3600
 
@@ -134,7 +135,7 @@ def find_store(explicit: str | os.PathLike | None = None, cwd: Path | None = Non
     if chosen:
         return (cwd / Path(chosen).expanduser()).resolve(), None
 
-    common, warning = _git_common_dir(cwd)
+    common, warning = git_folder(cwd, "--git-common-dir")
     if common:
         return common / STORE_DIRNAME, None
     for folder in (cwd, *cwd.resolve().parents):
@@ -143,21 +144,25 @@ def find_store(explicit: str | os.PathLike | None = None, cwd: Path | None = Non
     return (cwd / NON_GIT_STORE_DIRNAME).resolve(), warning
 
 
-def _git_common_dir(cwd: Path) -> tuple[Path | None, str | None]:
+def git_folder(cwd: Path, which: str, env: Mapping[str, str] | None = None) -> tuple[Path | None, str | None]:
+    """Ask git for `--git-common-dir` or `--show-toplevel`. Also returns a warning if git
+    is missing or the repository is broken, but not for a plain folder."""
     try:
         done = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
+            ["git", "rev-parse", which],
             cwd=cwd,
             capture_output=True,
-            text=True,
-            env={**os.environ, "LC_ALL": "C"},
+            encoding=sys.getfilesystemencoding(),
+            errors="surrogateescape",
+            env={**(os.environ if env is None else env), "LC_ALL": "C"},
         )
     except FileNotFoundError:
         return None, "git was not found, so runs are stored without a code version"
     if done.returncode == 0:
         return (cwd / done.stdout.rstrip("\n")).resolve(), None
     if "not a git repository (or any" in done.stderr:  # other failures mean a broken repository
-        return None, None
+        damaged = next((f / ".git" for f in (cwd, *cwd.resolve().parents) if (f / ".git").exists()), None)
+        return None, f"{damaged} exists, but git does not recognize it as a repository" if damaged else None
     reason = (done.stderr.strip().splitlines() or ["unknown error"])[0]
     return None, f"git could not read this repository ({reason})"
 
@@ -176,8 +181,8 @@ class Store:
     def save(self, run: Run, blobs: Mapping[str, bytes] | None = None, env: Mapping[str, str] | None = None) -> Path:
         """Redact and write one run. Either the whole run appears or nothing does."""
         blobs = dict(blobs or {})
-        if unknown := set(blobs) - set(BLOBS):
-            raise ValueError(f"unknown blobs: {sorted(unknown)}")
+        if unknown := sorted(name for name in blobs if not _BLOB.fullmatch(name)):
+            raise ValueError(f"unknown blobs: {unknown}")
         if not _ID.fullmatch(run.id):
             raise ValueError(f"bad run id: {run.id!r}")
         run, clean_env = scrub(run, dict(env or {}), self.load_settings().get("redact", []))
