@@ -36,6 +36,7 @@ MAX_HASHED_BYTES = 200_000_000
 MAX_PROGRAM = 1_000_000_000
 MAX_BUILD_INFO = 10_000
 GIT_TIMEOUT = 30  # seconds
+VERSION_TIMEOUT = 10  # seconds
 
 ENV_NAMES = frozenset({"PATH", "LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONPATH"})
 ENV_PREFIXES = ("DYLD_", "OMP_", "MKL_", "OPENBLAS_", "CUDA_", ENV_PREFIX + "PARAM_")
@@ -106,7 +107,7 @@ def gather(
     if found := _read_program(cwd, program, recorded, environ):
         facts.code["program"] = found
     facts.machine = read_machine()
-    facts.deps = _read_deps(cwd, root or cwd)
+    facts.deps = _read_deps(cwd, root or cwd, facts)
     if build_info:
         facts.deps["build_info"] = _read_build_info(build_info, cwd, facts)
     named = set(env_names)
@@ -348,7 +349,7 @@ def _read_program(cwd: Path, program: str, folders: list[Path], environ: Mapping
     return {"path": str(file.relative_to(home)), "sha256": digest, "size": info.st_size, "mtime": info.st_mtime}
 
 
-def _read_deps(cwd: Path, root: Path) -> dict:
+def _read_deps(cwd: Path, root: Path, facts: Facts) -> dict:
     folders = list(dict.fromkeys([root, cwd]))
     deps: dict = {}
     for folder in folders:
@@ -359,15 +360,22 @@ def _read_deps(cwd: Path, root: Path) -> dict:
                         deps.setdefault("lockfiles", {})[os.path.relpath(file, root)] = _hash_file(file, MAX_HASHED_BYTES)[0]
     if any((folder / name).is_file() for folder in folders for name in NATIVE_BUILD_FILES):
         for compiler in ("cc", "c++"):
-            if version := _first_line([compiler, "--version"]):
+            try:
+                version = _first_line([compiler, "--version"])
+            except subprocess.TimeoutExpired:
+                facts.warnings.append(f"{compiler} --version took over {VERSION_TIMEOUT} s, so its version was not recorded")
+                continue
+            if version:
                 deps.setdefault("compilers", {})[compiler] = version
     return deps
 
 
 def _first_line(command: list[str]) -> str | None:
     try:
-        done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=1, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+        done = subprocess.run(
+            command, capture_output=True, text=True, errors="replace", timeout=VERSION_TIMEOUT, stdin=subprocess.DEVNULL
+        )
+    except OSError:
         return None
     return done.stdout.partition("\n")[0].strip() or None if done.returncode == 0 else None
 
@@ -402,7 +410,8 @@ def read_machine() -> dict:
     with contextlib.suppress(OSError, ValueError):
         facts["memory_bytes"] = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     if system.system == "Darwin":
-        facts["cpu"] = _first_line(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"])
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            facts["cpu"] = _first_line(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"])
     else:
         with contextlib.suppress(OSError):
             facts["os"] = platform.freedesktop_os_release().get("PRETTY_NAME", system.system)

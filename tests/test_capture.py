@@ -309,7 +309,9 @@ def test_lockfiles_and_compiler(repo):
     (repo / "py").mkdir()
     for name in ("uv.lock", "py/requirements-dev.txt", "Makefile"):
         (repo / name).write_text(name)
-    deps = gather(repo / "py", "").deps
+    facts = gather(repo / "py", "")
+    deps = facts.deps
+    assert facts.warnings == []
     assert deps["lockfiles"] == {
         n: hashlib.sha256(n.encode()).hexdigest() for n in ("uv.lock", "py/requirements-dev.txt")
     }  # fmt: skip
@@ -324,7 +326,10 @@ def test_slow_or_missing_compiler(repo, tmp_path, monkeypatch):
     (tmp_path / "bin" / "c++").write_text("#!/bin/sh\necho fakecc 1.2\necho more\n")
     (tmp_path / "bin" / "c++").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
-    assert gather(repo, "").deps["compilers"] == {"c++": "fakecc 1.2"}
+    monkeypatch.setattr(capture, "VERSION_TIMEOUT", 1)
+    facts = gather(repo, "")
+    assert facts.deps["compilers"] == {"c++": "fakecc 1.2"}
+    assert facts.warnings == ["cc --version took over 1 s, so its version was not recorded"]
 
 
 def test_build_info(repo):
