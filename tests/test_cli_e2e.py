@@ -241,6 +241,19 @@ def test_parallel_runs_are_all_kept(repo):
     assert sorted(r.metrics["tps"].value for r in runs()) == list(range(20))
 
 
+def test_an_endless_program_ends_when_nobody_reads_it():
+    command = f"{' '.join(map(repr, BENCHTAB))} run -q -- yes {'y' * 1000} | head -2"
+    done = subprocess.run(["bash", "-c", f"{command}; exit ${{PIPESTATUS[0]}}"], capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stdout) == (141, f"{'y' * 1000}\n" * 2)
+    assert [(r.status, r.exit_code) for r in runs()] == [("failed", 141)]
+
+
+def test_a_benchmark_finishes_when_nobody_reads_it():
+    slow = "echo start; sleep 0.3; echo more; sleep 0.1; echo tps=5"
+    subprocess.run(["bash", "-c", '"$@" | head -1', "bash", *BENCHTAB, "run", "-q", "sh", "-c", slow], check=True, timeout=30)
+    assert [(r.status, r.metrics["tps"].value) for r in runs()] == [("completed", 5)]
+
+
 # --- Ctrl-C ------------------------------------------------------------------
 
 LOOP = 'for i in 1 2 3; do "$@"; done'

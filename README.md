@@ -30,6 +30,7 @@ Your benchmark behaves as it would without `benchtab`: same output, same exit co
 | Command | What it does |
 |---|---|
 | `benchtab run -- CMD` | runs CMD and records it |
+| `benchtab watch -- SCRIPT` | runs a script and records each benchmark it calls |
 | `benchtab ls` | one row per run; only what differs gets a column. `--where 'threads>=8'`, `--sort tps --desc`, `--cols threads,tps`, `--since 7d` |
 | `benchtab compare last~1 last` | runs side by side, with the change from the first |
 | `benchtab note last "baseline"` | writes a note on a run |
@@ -38,6 +39,17 @@ Your benchmark behaves as it would without `benchtab`: same output, same exit co
 | `benchtab export > runs.csv` | writes the table as CSV; takes the same filters as `ls` |
 | `benchtab where` | where the runs are stored, and how much space they use |
 | `benchtab gc` | deletes old output or the trash for good, after asking |
+
+### Record a script without changing it
+
+```bash
+benchtab watch -- ./sweep.sh
+benchtab watch --record mybench -- ./sweep.sh
+```
+
+Every call to a benchmark inside the script becomes a run of its own, and the script's output stays the same. Without `--record`, benchtab looks for the tools it knows: db_bench, fio, memtier_benchmark, pgbench, redis-benchmark, sysbench and YCSB. The options of `run`, such as `--param` and `--metric-regex`, apply to every call.
+
+This works for programs the script calls by name. A script gets past `watch` if it calls a program by its path (`./mybench`), uses `sudo`, or changes `PATH`. If nothing was recorded, `watch` says so; put `benchtab run --` in front of the call in the script.
 
 ### Bring your spreadsheet
 

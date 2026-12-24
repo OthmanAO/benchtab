@@ -1,6 +1,7 @@
 """The commands. Each one reads its options, calls the other modules and prints.
 
     run      parse -> gather -> launch -> extract -> save -> end like the program
+    watch    run, for a script: each benchmark it calls becomes a run of its own
     ls, compare            store -> view
     import, export         sheet -> store, store -> sheet
     note, where, rm, restore, gc      store
@@ -17,18 +18,21 @@ if sys.platform.startswith("win"):  # before the imports below, which fail there
     raise SystemExit(f"{NAME}: Windows is not supported; use Linux, macOS or WSL")
 
 import argparse
+import contextlib
 import datetime
 import os
 import re
 import shutil
 import signal
 import time
+from collections import Counter
 from pathlib import Path
 
 from .capture import CaptureError, Facts, Outcome, exit_like, gather, hold_signals, join_parent, launch
 from .extract import compile_pattern, extract
 from .parse import format_numbers, importance, label_params, normalize_name, parse_argv, scrub_text, split_unit, to_display
 from .store import Run, Store, StoreError, find_store, short_id
+from .watch import WatchError, find_programs, stand_ins, without_stand_ins
 
 
 class Problem(Exception):
@@ -42,13 +46,13 @@ def main(argv: list[str] | None = None) -> int:
     from_view = ()
     try:
         args = _parser().parse_args(argv)
-        if args.command is not _run:  # which doesn't wait for the table library to load
+        if args.command not in (_run, _watch):  # which don't wait for the table library to load
             from .sheet import SheetError
             from .view import ViewError
 
             from_view = (ViewError, SheetError)
         return args.command(args) or 0
-    except (Problem, StoreError, CaptureError, *from_view) as exc:
+    except (Problem, StoreError, CaptureError, WatchError, *from_view) as exc:
         say(str(exc))
         return 2
     except KeyboardInterrupt:
@@ -58,18 +62,90 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
 
-def say(text: str) -> None:
-    print(f"{NAME}: {text}", file=sys.stderr, flush=True)
+def say(text: str, file: str | None = None) -> None:
+    """Print a line for the user, or leave it in `file` for `watch` to print."""
+    if not file:
+        print(f"{NAME}: {text}", file=sys.stderr, flush=True)
+        return
+    with contextlib.suppress(OSError), open(file, "a", errors="backslashreplace") as messages:
+        messages.write(" ".join(text.splitlines()) + "\n")  # one write, so parallel runs don't mix
 
 
-# --- run ---------------------------------------------------------------------
+# --- run and watch -----------------------------------------------------------
 
 
 def _run(args: argparse.Namespace) -> None:
+    command = _command(args, "run -- ./bench --threads 8")
+    os.environ["PATH"] = without_stand_ins(os.environ.get("PATH", os.defpath))
+    try:
+        _, outcome, _ = _record(args, command)
+    except (Problem, StoreError, CaptureError) as exc:  # all from before the benchmark started
+        if not args.messages:
+            raise
+        # The script around us doesn't know about benchtab, so its benchmark runs anyway.
+        say(f"warning: a run of {args.program} was not recorded: {exc}", args.messages)
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python ignores it, and exec would keep that
+        os.execv(command[0], command)
+    exit_like(outcome)
+
+
+def _watch(args: argparse.Namespace) -> None:
+    command = _command(args, "watch --record sysbench -- ./sweep.sh")
+    names = _names(args.record)
+    path = os.environ["PATH"] = without_stand_ins(os.environ.get("PATH", os.defpath))
+    programs = find_programs(names, path)
+    store, _ = _open_store(args)
+    store.check_writable()
+    if not names and not args.quiet:
+        say(f"recording calls to {', '.join(programs)}; choose others with --record")
+    options = ["--dir", str(store.path.absolute()), *_options_for_calls(args)]
+    with stand_ins(programs, options, path, store.path) as made:
+        run, outcome, warnings = _record(args, command, watch_path=made.path)
+        messages = Counter(text for text in made.messages if text not in warnings)
+    for text, times in list(messages.items())[:10]:
+        say(text + (f" ({times} times)" if times > 1 else ""))
+    if len(messages) > 10:
+        say(f"... and {len(messages) - 10} more messages like these")
+
+    calls = []
+    for run_id in outcome.children:
+        with contextlib.suppress(StoreError):  # it was not saved, which has its own message
+            calls.append(store.load(run_id))
+    calls = [call for call in calls if call.kind == "run"]
+    counts = Counter(call.program for call in calls)
+    if missed := [name for name in names or programs if not counts[name]] if names or not calls else []:
+        say(
+            f"warning: no call to {' or '.join(missed)} was recorded. A script gets past {NAME} if it calls a program by "
+            f"its path (./{missed[0]}), through sudo, or changes PATH; put `{NAME} run --` in front of such a call"
+        )
+    if calls and not args.quiet:
+        failed = sum(call.status != "completed" for call in calls)
+        parts = ", ".join(f"{count} {program}" for program, count in counts.items())
+        say(f"recorded {_count(len(calls))}: {parts}{f' ({failed} not completed)' if failed else ''}; see {NAME} ls")
+    exit_like(outcome)
+
+
+def _options_for_calls(args: argparse.Namespace) -> list[str]:
+    """The options of `watch` that are about the benchmarks, for the `run` of each call."""
+    options = [f"--{name}" for name in ("no-parse-args", "pty") if getattr(args, name.replace("-", "_"))]
+    for name in ("param", "metric", "ignore-metric", "metric-regex", "bool-flag", "env"):
+        options += [f"--{name}={value}" for value in getattr(args, name.replace("-", "_"))]
+    options += [f"--repo={os.path.abspath(os.path.expanduser(path))}" for path in args.repo]
+    return options + ([f"--build-info={args.build_info}"] if args.build_info else [])
+
+
+def _command(args: argparse.Namespace, example: str) -> list[str]:
     command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
     if not command:
-        raise Problem(f"which command? e.g. {NAME} run -- ./bench --threads 8")
+        raise Problem(f"which command? e.g. {NAME} {example}")
+    return command
 
+
+def _record(args: argparse.Namespace, command: list[str], watch_path: str | None = None) -> tuple[Run, Outcome, list[str]]:
+    """Run the command and save it. Also returns the warnings given before it started.
+
+    With `watch_path`, the PATH for a watched script, the run is only a group.
+    """
     # Everything that can go wrong is checked before the benchmark starts.
     store, warning = _open_store(args)
     try:
@@ -92,27 +168,30 @@ def _run(args: argparse.Namespace) -> None:
     warnings = list(dict.fromkeys(filter(None, [warning, *facts.warnings])))
     if not warnings and "branch" not in facts.code:
         warnings = ["not in a git repository, so the code version is not recorded"]
+    warnings = [f"warning: {text}" for text in warnings]
     for text in warnings:
-        say(f"warning: {text}")
+        say(text, args.messages)
     if from_env and not args.quiet:
         shown = ", ".join(scrub_text(f"{name}={value}") for name, value in from_env.items())
         say(f"labels from {ENV_PREFIX}PARAM_*: {shown}")
 
     run.parent = join_parent(run.id)
     with hold_signals() as held:
-        outcome = launch(command, run.id, use_pty=args.pty)
+        environ = {**os.environ, "PATH": watch_path} if watch_path else os.environ
+        outcome = launch(command, run.id, use_pty=args.pty, environ=environ)
+        run.kind = "group" if outcome.nested or watch_path else "run"
         for text in _fill(run, facts, outcome, args, patterns):
-            say(f"warning: {text}")
+            say(f"warning: {text}", args.messages)
         try:
             store.save(run, blobs={**facts.blobs, **outcome.blobs}, env=facts.env)
         except StoreError as exc:
-            say(f"this run was not recorded: {exc}")
+            say(f"this run was not recorded: {exc}", args.messages)
         else:
-            if not args.quiet:
+            if not args.quiet and not watch_path:
                 say(_saved(run))
     if held and outcome.signal is None:
         outcome.signal = held[0]  # Ctrl-C while saving is meant for the loop around us
-    exit_like(outcome)
+    return run, outcome, warnings
 
 
 def _fill(run: Run, facts: Facts, outcome: Outcome, args: argparse.Namespace, patterns: list) -> list[str]:
@@ -121,9 +200,8 @@ def _fill(run: Run, facts: Facts, outcome: Outcome, args: argparse.Namespace, pa
     run.capture = outcome.capture
     run.capture_incomplete = [*facts.incomplete, *outcome.incomplete]
     warnings = list(outcome.warnings)
-    if outcome.nested:
-        run.kind = "group"  # the numbers in its output belong to the runs inside it
-        return warnings
+    if run.kind == "group":
+        return warnings  # the numbers in its output belong to the runs inside it
     if outcome.wall_seconds is None:
         return warnings  # it never started
     try:
@@ -414,20 +492,28 @@ def _parser() -> argparse.ArgumentParser:
 
     many = {"action": "append", "default": []}
     run = add("run", _run, "Run a benchmark and record it.", usage=f"{NAME} run [options] [--] COMMAND [ARG ...]")
-    run.add_argument("--param", metavar="NAME=VALUE", **many, help="record a parameter, or replace one")
     run.add_argument("--program", metavar="NAME", help="name of the program in the table")
-    run.add_argument("--metric", metavar="NAME", **many, help="record only this metric (repeatable)")
-    run.add_argument("--ignore-metric", metavar="NAME", **many, help="leave this metric out")
-    run.add_argument("--metric-regex", metavar="NAME=REGEX", **many, help="read a metric with a pattern: 'took=took (\\d+) ms'")
-    run.add_argument("--bool-flag", metavar="NAME", **many, help="this flag of the program takes no value")
-    run.add_argument("--no-parse-args", action="store_true", help="don't read parameters from the command line")
-    run.add_argument("--repo", metavar="PATH", **many, help="also record the version of this repository")
-    run.add_argument("--env", metavar="NAME", **many, help="also record this environment variable")
-    run.add_argument("--build-info", metavar="COMMAND", help="record what this command prints, e.g. compiler flags")
-    run.add_argument("--redact", metavar="NAME", **many, help="treat this flag as a secret, now and in later runs")
-    run.add_argument("--pty", action="store_true", help="let the program print to a terminal (live progress bars)")
-    run.add_argument("-q", "--quiet", action="store_true", help="print only warnings")
-    run.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND", help="the benchmark, exactly as you would type it")
+    run.add_argument("--messages", help=argparse.SUPPRESS)  # for `watch`: a file for everything we would print
+    watch = add(
+        "watch", _watch, "Run a script and record each benchmark it calls, without changing the script.",
+        usage=f"{NAME} watch [--record NAME] [options] [--] COMMAND [ARG ...]",
+    )  # fmt: skip
+    watch.add_argument("--record", metavar="NAME", **many, help="record calls to this program (repeatable; default: known benchmarks)")
+    watch.set_defaults(messages=None, program=None)
+    for command in (run, watch):  # `watch` hands them to the runs it records
+        command.add_argument("--param", metavar="NAME=VALUE", **many, help="record a parameter, or replace one")
+        command.add_argument("--metric", metavar="NAME", **many, help="record only this metric (repeatable)")
+        command.add_argument("--ignore-metric", metavar="NAME", **many, help="leave this metric out")
+        command.add_argument("--metric-regex", metavar="NAME=REGEX", **many, help="read a metric with a pattern: 'took=took (\\d+) ms'")
+        command.add_argument("--bool-flag", metavar="NAME", **many, help="this flag of the program takes no value")
+        command.add_argument("--no-parse-args", action="store_true", help="don't read parameters from the command line")
+        command.add_argument("--repo", metavar="PATH", **many, help="also record the version of this repository")
+        command.add_argument("--env", metavar="NAME", **many, help="also record this environment variable")
+        command.add_argument("--build-info", metavar="COMMAND", help="record what this command prints, e.g. compiler flags")
+        command.add_argument("--redact", metavar="NAME", **many, help="treat this flag as a secret, now and in later runs")
+        command.add_argument("--pty", action="store_true", help="let the program print to a terminal (live progress bars)")
+        command.add_argument("-q", "--quiet", action="store_true", help="print only warnings")
+        command.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND", help="exactly as you would type it")
 
     ls = add("ls", _ls, "Show a table of runs.")
     export = add("export", _export, "Write runs as CSV to standard output, for a spreadsheet or another computer.")

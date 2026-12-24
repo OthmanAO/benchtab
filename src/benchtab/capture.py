@@ -59,6 +59,7 @@ STORED_TAIL = 4_000_000  # ...and the end
 READ_TAIL = 10_000_000  # bytes searched for metrics, on top of the start; takes about 4 s
 QUIET = 0.2  # seconds without output, after the program exits, before we stop reading
 MAX_DRAIN = 3  # seconds to wait for more when something else is still printing...
+MAX_UNHEARD = 3_000_000  # bytes to read on after our own reader has gone, as in `| head`
 MAX_LATE = 2_000_000  # ...and bytes to read from it. A program's own last output is smaller: it fits in a pipe
 
 ENV_NAMES = frozenset({"PATH", "LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONPATH"})
@@ -470,12 +471,17 @@ class Outcome:
     signal: int | None = None  # what killed the program, for exit_like
     wall_seconds: float | None = None
     capture: str = "pipe"  # "pipe" or "pty"
-    nested: bool = False  # the program called benchtab itself, so this run is only a group
+    children: list[str] = field(default_factory=list)  # ids of runs the program started through benchtab
     stdout: str = ""  # for extract(): far more than what is stored
     stderr: str = ""
     blobs: dict[str, bytes] = field(default_factory=dict)
     incomplete: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+
+    @property
+    def nested(self) -> bool:
+        """The program called benchtab itself, so its own run is only a group."""
+        return bool(self.children)
 
 
 def launch(command: list[str], run_id: str, *, use_pty: bool = False, environ: Mapping[str, str] = os.environ) -> Outcome:
@@ -520,7 +526,7 @@ def launch(command: list[str], run_id: str, *, use_pty: bool = False, environ: M
                 os.close(pty[0])
         outcome.wall_seconds = relay.ended - started
         with contextlib.suppress(OSError):  # the program may have emptied the temporary folder
-            outcome.nested = any(file.name != _LOCK for file in folder.iterdir())
+            outcome.children = sorted(file.name for file in folder.iterdir() if file.name != _LOCK)
 
     code = child.returncode
     outcome.signal = -code if code < 0 else None
@@ -727,7 +733,7 @@ def _follow(relay: _Relay, streams: dict[int, tuple[_Tape, int]], its_end: int |
     output away when the last one closes.
     """
     reading, listening = set(streams), {to for _, to in streams.values()}
-    waited = late = 0
+    waited = late = unheard = 0
     with selectors.DefaultSelector() as selector:
         for fd in (relay.wakeup, *streams):
             selector.register(fd, selectors.EVENT_READ)
@@ -746,6 +752,12 @@ def _follow(relay: _Relay, streams: dict[int, tuple[_Tape, int]], its_end: int |
                     late += len(data) if ended else 0
                     if to in listening and not _pass_on(to, data):
                         listening.discard(to)  # e.g. `| head` has gone; the run still counts
+                    unheard += 0 if to in listening else len(data)
+                    if unheard > MAX_UNHEARD:  # it may never end by itself: close the pipe, as `head` did
+                        selector.unregister(key.fd)
+                        reading.discard(key.fd)
+                        with open(os.devnull) as nothing:
+                            os.dup2(nothing.fileno(), key.fd)  # not close(): the caller does that
                 else:
                     selector.unregister(key.fd)
                     reading.discard(key.fd)
