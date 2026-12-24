@@ -3,6 +3,14 @@
 Wrap any benchmark command and get one comparable table of runs: code version, parameters, environment and the metrics your tool already prints. No spreadsheet, no `results_final_v3/`.
 
 ```bash
+uv tool install benchtab
+```
+
+> Not released yet: PyPI has only a placeholder. Until 0.1 is out, clone this repository and run `uv tool install .` in it.
+
+Then put `benchtab run --` in front of a benchmark you already use:
+
+```bash
 for t in 1 2 4; do benchtab run -- sysbench cpu --threads=$t --time=1 run; done
 benchtab ls
 ```
@@ -43,8 +51,12 @@ benchtab needs one row per run. If one setting runs across the top (a column eac
 
 Runs are stored on your computer only, inside the repository's `.git/benchtab` (or `.benchtab` outside a repository). Passwords in arguments and environment variables are redacted. Program output and uncommitted changes to tracked files are stored as they are.
 
-Status: pre-alpha, not yet on PyPI beyond a placeholder.
+### Install
 
-Install (once published): `uv tool install benchtab`, which can fetch its own Python on clusters with an old system Python. `pipx install benchtab` also works. To try it without installing: `uvx benchtab`.
+- `uv tool install benchtab` is the easiest way ([get uv](https://docs.astral.sh/uv/getting-started/installation/)). It needs no admin rights, and it fetches a newer Python by itself if yours is too old, as on many clusters.
+- `pipx install benchtab` also works, if you have Python 3.11 or newer.
+- `uvx benchtab ls` runs it without installing.
 
-Linux and macOS only.
+Update with `uv tool upgrade benchtab`, remove with `uv tool uninstall benchtab`. Your runs stay where they are.
+
+Linux and macOS only. On Windows, use WSL.

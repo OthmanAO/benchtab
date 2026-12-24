@@ -1,46 +1,57 @@
-# Publishes to PyPI when a version tag (v*) is pushed.
+# Publishes to PyPI when a version tag (v*) is pushed. Started by hand from the Actions
+# tab, it does everything except publish, so a release can be rehearsed.
 # Uses PyPI Trusted Publishing (OIDC): no API token is stored anywhere.
 name: publish
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv run --python ${{ matrix.python }} --with pytest --with-editable . pytest -q
 
   build:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - name: Check tag matches package version
-        run: |
-          v=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
-          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} != version v$v"; exit 1; }
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv build
-      - uses: actions/upload-artifact@v4
+      - name: Check that the tag matches the package version
+        if: github.ref_type == 'tag'
+        run: ls "dist/benchtab-${GITHUB_REF_NAME#v}-py3-none-any.whl"
+      - name: Install the package and use it once
+        run: tools/check_package.sh dist/*.whl dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
 
   publish:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       id-token: write   # required for Trusted Publishing
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist/
