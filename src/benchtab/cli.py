@@ -1,20 +1,350 @@
-"""Command-line entry point. Commands land here in T8; for now only --version."""
+"""The commands. Each one reads its options, calls the other modules and prints.
+
+    run      parse -> gather -> launch -> extract -> save -> end like the program
+    ls, compare            store -> view
+    note, where, rm, restore, gc      store
+
+The table goes to stdout. Everything `run` says goes to stderr, because stdout belongs to
+the benchmark.
+"""
 
 import sys
 
-from . import NAME, __version__
+from . import ENV_PREFIX, NAME, __version__
+
+if sys.platform.startswith("win"):  # before the imports below, which fail there
+    raise SystemExit(f"{NAME}: Windows is not supported; use Linux, macOS or WSL")
+
+import argparse
+import datetime
+import os
+import re
+import shutil
+import signal
+import time
+from pathlib import Path
+
+from .capture import CaptureError, Facts, Outcome, exit_like, gather, hold_signals, join_parent, launch
+from .extract import compile_pattern, extract
+from .parse import format_numbers, importance, label_params, parse_argv, scrub_text, to_display
+from .store import Run, Store, StoreError, find_store, short_id
+
+
+class Problem(Exception):
+    """Something the user has to fix, with a message fit to print as one line."""
 
 
 def main(argv: list[str] | None = None) -> int:
-    if sys.platform.startswith("win"):
-        print(f"{NAME}: Windows is not supported (needs POSIX ptys and file locks).", file=sys.stderr)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")  # file names and arguments may not be valid text
+    from_view = ()
+    try:
+        args = _parser().parse_args(argv)
+        if args.command in (_ls, _compare):  # `run` doesn't wait for the table library to load
+            from .view import ViewError
+
+            from_view = (ViewError,)
+        return args.command(args) or 0
+    except (Problem, StoreError, CaptureError, *from_view) as exc:
+        say(str(exc))
         return 2
-    args = sys.argv[1:] if argv is None else argv
-    if args in (["--version"], ["-V"]):
-        print(f"{NAME} {__version__}")
+    except KeyboardInterrupt:
+        exit_like(Outcome(exit_code=130, signal=signal.SIGINT))
+    except BrokenPipeError:  # e.g. benchtab ls | head
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
         return 0
-    print(f"{NAME} {__version__}: commands are not built yet (see the design doc, tasks T3-T8).", file=sys.stderr)
-    return 2
+
+
+def say(text: str) -> None:
+    print(f"{NAME}: {text}", file=sys.stderr, flush=True)
+
+
+# --- run ---------------------------------------------------------------------
+
+
+def _run(args: argparse.Namespace) -> None:
+    command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+    if not command:
+        raise Problem(f"which command? e.g. {NAME} run -- ./bench --threads 8")
+
+    # Everything that can go wrong is checked before the benchmark starts.
+    store, warning = _open_store(args)
+    try:
+        patterns = [compile_pattern(spec) for spec in args.metric_regex]
+        from_env = label_params(os.environ, (), ENV_PREFIX + "PARAM_")
+        labels = label_params(os.environ, args.param, ENV_PREFIX + "PARAM_")
+    except ValueError as exc:
+        raise Problem(str(exc)) from exc
+    store.check_writable()
+    if args.redact:
+        store.add_redactions(args.redact)
+    line = parse_argv(command, args.bool_flag, args.program, store.load_settings().get("redact", []))
+    run = Run(program=line.program, command=command)
+    run.params = {**({} if args.no_parse_args else line.params), **labels}
+
+    facts = gather(
+        Path.cwd(), line.path, store=store.path, repos=args.repo, env_names=args.env, build_info=args.build_info
+    )
+    run.code, run.machine, run.deps = facts.code, facts.machine, facts.deps
+    warnings = list(dict.fromkeys(filter(None, [warning, *facts.warnings])))
+    if not warnings and "branch" not in facts.code:
+        warnings = ["not in a git repository, so the code version is not recorded"]
+    for text in warnings:
+        say(f"warning: {text}")
+    if from_env and not args.quiet:
+        shown = ", ".join(scrub_text(f"{name}={value}") for name, value in from_env.items())
+        say(f"labels from {ENV_PREFIX}PARAM_*: {shown}")
+
+    run.parent = join_parent(run.id)
+    with hold_signals() as held:
+        outcome = launch(command, run.id, use_pty=args.pty)
+        for text in _fill(run, facts, outcome, args, patterns):
+            say(f"warning: {text}")
+        try:
+            store.save(run, blobs={**facts.blobs, **outcome.blobs}, env=facts.env)
+        except StoreError as exc:
+            say(f"this run was not recorded: {exc}")
+        else:
+            if not args.quiet:
+                say(_saved(run))
+    if held and outcome.signal is None:
+        outcome.signal = held[0]  # Ctrl-C while saving is meant for the loop around us
+    exit_like(outcome)
+
+
+def _fill(run: Run, facts: Facts, outcome: Outcome, args: argparse.Namespace, patterns: list) -> list[str]:
+    """Copy the outcome into the run, with its metrics. Returns the warnings."""
+    run.status, run.exit_code, run.wall_seconds = outcome.status, outcome.exit_code, outcome.wall_seconds
+    run.capture = outcome.capture
+    run.capture_incomplete = [*facts.incomplete, *outcome.incomplete]
+    warnings = list(outcome.warnings)
+    if outcome.nested:
+        run.kind = "group"  # the numbers in its output belong to the runs inside it
+        return warnings
+    if outcome.wall_seconds is None:
+        return warnings  # it never started
+    try:
+        found = extract(outcome.stdout, outcome.stderr, run.params, args.metric, args.ignore_metric, patterns)
+    except Exception as exc:  # a mistake in our own code must not cost the user a long run
+        return [*warnings, f"the metrics could not be read ({type(exc).__name__}: {exc}); the output is stored"]
+    run.metrics = found.metrics
+    warnings += found.warnings
+    if not run.metrics and run.status == "completed":
+        warnings.append("no metrics found in the output; name one with --metric-regex 'NAME=took (\\d+) ms'")
+    return warnings
+
+
+def _saved(run: Run) -> str:
+    """One line that shows what was understood, so a wrong number is noticed at once."""
+    ended = "" if run.status == "completed" else f" ({run.status}, exit code {run.exit_code})"
+    text = f"saved run {short_id(run.id)}{ended}"
+    if run.kind == "group":
+        return f"{text}; the runs inside it have their own rows"
+    parts = []
+    for name, metric in sorted(run.metrics.items(), key=lambda item: importance(item[0], item[1].unit))[:4]:
+        value, unit = to_display(metric.value, metric.unit)
+        repeated = f" (last of {metric.count})" if metric.count > 1 else ""
+        parts.append(f"{name}={format_numbers([value])[0]}{f' {unit}' if unit else ''}{repeated}")
+    if len(run.metrics) > 4:
+        parts.append(f"+{len(run.metrics) - 4} more")
+    return "  ".join([text, *parts])
+
+
+# --- ls and compare ----------------------------------------------------------
+
+
+def _ls(args: argparse.Namespace) -> None:
+    from . import view
+
+    records = _records(args)
+    where = [view.Condition.parse(text) for text in args.where]
+    since = _since(args.since) if args.since else None
+    chosen = view.select(
+        records, program=args.program, all_programs=args.all_programs, unfinished=args.all, since=since, where=where
+    )
+    if args.sort and chosen.records:
+        chosen.records = view.sort(chosen.records, args.sort, args.desc)
+    wanted = [name.strip() for group in args.cols for name in group.split(",") if name.strip()]
+    view.show_runs(_screen(), chosen, wanted)
+
+
+def _compare(args: argparse.Namespace) -> None:
+    from . import view
+
+    store, _ = _open_store(args)
+    aliases = store.load_aliases()
+    ids = dict.fromkeys(store.resolve(ref) for ref in args.runs)
+    view.show_comparison(_screen(), [view.read(store.load(i), aliases) for i in ids])
+
+
+def _records(args: argparse.Namespace) -> list:
+    from . import view
+
+    store, warning = _open_store(args)
+    if warning:
+        say(f"warning: {warning}")
+    aliases = store.load_aliases()
+    return [view.read(run, aliases) for run in store.iter_runs(warn=say)]
+
+
+def _screen():
+    from .view import Screen
+
+    return Screen(shutil.get_terminal_size().columns if sys.stdout.isatty() else None)
+
+
+# --- The store ---------------------------------------------------------------
+
+
+def _open_store(args: argparse.Namespace) -> tuple[Store, str | None]:
+    path, warning = find_store(args.dir)
+    return Store(path), warning
+
+
+def _note(args: argparse.Namespace) -> None:
+    store, _ = _open_store(args)
+    run_id = store.resolve(args.run)
+    store.set_note(run_id, args.text)
+    say(f"{'noted on' if args.text else 'removed the note of'} run {short_id(run_id)}")
+
+
+def _where(args: argparse.Namespace) -> None:
+    store, _ = _open_store(args)
+    print(store.path, flush=True)  # alone on stdout, for cd "$(benchtab where)"
+    runs, trashed = len(store.ids()), len(store.trashed_ids())
+    say(f"{_count(runs)}, {_bytes(store.size())}{f', {trashed} more in the trash' if trashed else ''}")
+
+
+def _rm(args: argparse.Namespace) -> None:
+    store, _ = _open_store(args)
+    ids = dict.fromkeys(store.resolve(ref) for ref in args.runs)  # all of them first: `last` changes as runs go
+    for run_id in ids:
+        store.remove(run_id)
+    say(f"moved {_count(len(ids))} to the trash; undo with: {NAME} restore {' '.join(map(short_id, ids))}")
+
+
+def _restore(args: argparse.Namespace) -> None:
+    store, _ = _open_store(args)
+    ids = dict.fromkeys(store.resolve(ref, trashed=True) for ref in args.runs)
+    for run_id in ids:
+        store.restore(run_id)
+    say(f"restored {_count(len(ids))}")
+
+
+def _gc(args: argparse.Namespace) -> None:
+    if not args.trash and not args.older_than:
+        raise Problem("choose what to delete: --trash, or --older-than 90d for old stored output")
+    store, _ = _open_store(args)
+    age = _age(args.older_than, "--older-than") if args.older_than else 0
+    if args.trash:
+        sizes = store.trash_sizes()
+        _delete(sizes, f"{_count(len(sizes))} in the trash", store.empty_trash, args.yes)
+    if args.older_than:
+        sizes = store.old_output_sizes(age)
+        what = f"the stored output of {_count(len(sizes))} older than {args.older_than} (parameters, metrics and code stay)"
+        _delete(sizes, what, store.drop_output, args.yes)
+
+
+def _delete(sizes: dict[str, int], what: str, delete, sure: bool) -> None:
+    if not sizes:
+        say(f"nothing to delete: {what}")
+        return
+    question = f"delete {what}, {_bytes(sum(sizes.values()))}? This can't be undone."
+    if not sure:
+        if not sys.stdin.isatty():
+            raise Problem(f"{question} Add --yes to confirm")
+        print(f"{NAME}: {question} [y/N] ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            say("nothing was deleted")
+            return
+    delete(sizes)
+    say(f"deleted {what}")
+
+
+def _count(runs: int) -> str:
+    return f"{runs} run{'' if runs == 1 else 's'}"
+
+
+def _bytes(size: int) -> str:
+    return f"{size / 1e6:.1f} MB" if size >= 1e5 else f"{size / 1e3:.1f} kB"
+
+
+_SECONDS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+
+
+def _age(text: str, option: str) -> float:
+    if not (m := re.fullmatch(r"(\d+(?:\.\d+)?)([mhdw])", text)):
+        raise Problem(f"{option} needs an age such as 30m, 12h, 7d or 2w, got {text!r}")
+    return float(m[1]) * _SECONDS[m[2]]
+
+
+def _since(text: str) -> float:
+    try:
+        return datetime.datetime.fromisoformat(text).timestamp()  # local time
+    except ValueError:
+        return time.time() - _age(text, "--since (or a date such as 2027-01-25)")
+
+
+# --- Options -----------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=NAME, allow_abbrev=False, description="One table for all your benchmark runs."
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"{NAME} {__version__}")
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def add(name: str, function, help: str, **options) -> argparse.ArgumentParser:
+        command = commands.add_parser(name, help=help, description=help, allow_abbrev=False, **options)
+        command.set_defaults(command=function)
+        command.add_argument("--dir", metavar="PATH", help=f"use the runs stored here (also {ENV_PREFIX}DIR)")
+        return command
+
+    many = {"action": "append", "default": []}
+    run = add("run", _run, "Run a benchmark and record it.", usage=f"{NAME} run [options] [--] COMMAND [ARG ...]")
+    run.add_argument("--param", metavar="NAME=VALUE", **many, help="record a parameter, or replace one")
+    run.add_argument("--program", metavar="NAME", help="name of the program in the table")
+    run.add_argument("--metric", metavar="NAME", **many, help="record only this metric (repeatable)")
+    run.add_argument("--ignore-metric", metavar="NAME", **many, help="leave this metric out")
+    run.add_argument("--metric-regex", metavar="NAME=REGEX", **many, help="read a metric with a pattern: 'took=took (\\d+) ms'")
+    run.add_argument("--bool-flag", metavar="NAME", **many, help="this flag of the program takes no value")
+    run.add_argument("--no-parse-args", action="store_true", help="don't read parameters from the command line")
+    run.add_argument("--repo", metavar="PATH", **many, help="also record the version of this repository")
+    run.add_argument("--env", metavar="NAME", **many, help="also record this environment variable")
+    run.add_argument("--build-info", metavar="COMMAND", help="record what this command prints, e.g. compiler flags")
+    run.add_argument("--redact", metavar="NAME", **many, help="treat this flag as a secret, now and in later runs")
+    run.add_argument("--pty", action="store_true", help="let the program print to a terminal (live progress bars)")
+    run.add_argument("-q", "--quiet", action="store_true", help="print only warnings")
+    run.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND", help="the benchmark, exactly as you would type it")
+
+    ls = add("ls", _ls, "Show a table of runs.")
+    ls.add_argument("--program", metavar="NAME", help="show this program instead of the last one used")
+    ls.add_argument("--all-programs", action="store_true", help="show every program")
+    ls.add_argument("--all", action="store_true", help="include failed and interrupted runs, and sweep scripts")
+    ls.add_argument("--where", metavar="CONDITION", **many, help="e.g. threads=8, 'tps>1000' or 'note~baseline' (repeatable)")
+    ls.add_argument("--since", metavar="WHEN", help="an age such as 7d or 12h, or a date")
+    ls.add_argument("--cols", metavar="A,B,C", **many, help="show these columns")
+    ls.add_argument("--sort", metavar="COLUMN", help="smallest first (default: by time)")
+    ls.add_argument("--desc", action="store_true", help="with --sort: largest first")
+
+    reference = "a run id from ls, or last, last~1, ..."
+    compare = add("compare", _compare, "Show runs side by side, with changes from the first.")
+    compare.add_argument("runs", nargs="+", metavar="RUN", help=reference)
+    note = add("note", _note, "Write a note on a run.")
+    note.add_argument("run", metavar="RUN", help=reference)
+    note.add_argument("text", metavar="TEXT", help='replaces the old note; "" removes it')
+    add("where", _where, "Print where the runs are stored, and how much space they use.")
+    rm = add("rm", _rm, "Move runs to the trash.")
+    rm.add_argument("runs", nargs="+", metavar="RUN", help=reference)
+    restore = add("restore", _restore, "Bring runs back from the trash.")
+    restore.add_argument("runs", nargs="+", metavar="RUN", help=reference)
+    gc = add("gc", _gc, "Delete old data for good, after asking.")
+    gc.add_argument("--trash", action="store_true", help="delete the runs in the trash")
+    gc.add_argument("--older-than", metavar="AGE", help="delete stored output older than e.g. 90d, but keep the runs")
+    gc.add_argument("--yes", action="store_true", help="don't ask")
+    return parser
 
 
 if __name__ == "__main__":

@@ -1,9 +1,13 @@
+import pytest
+
 from benchtab import ENV_PREFIX, NAME, __version__
 from benchtab.cli import main
 
 
 def test_version(capsys):
-    assert main(["--version"]) == 0
+    with pytest.raises(SystemExit) as done:
+        main(["--version"])
+    assert done.value.code == 0
     assert capsys.readouterr().out.strip() == f"{NAME} {__version__}"
 
 

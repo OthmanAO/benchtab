@@ -547,6 +547,26 @@ def launch(command: list[str], run_id: str, *, use_pty: bool = False, environ: M
     return outcome
 
 
+@contextlib.contextmanager
+def hold_signals() -> Iterator[list[int]]:
+    """Keep a second Ctrl-C from losing a run that is being saved. Yields the signals that
+    came in meanwhile, so the caller can act on them afterwards."""
+    held: list[int] = []
+
+    def hold(number: int, _frame) -> None:
+        held.append(number)  # first, because another signal can interrupt the line below
+        if len(held) == 1:
+            with contextlib.suppress(OSError):
+                os.write(2, f"{NAME}: saving the run, one moment\n".encode())
+
+    old = {n: signal.signal(n, hold) for n in _INTERRUPTS if signal.getsignal(n) != signal.SIG_IGN}
+    try:
+        yield held
+    finally:
+        for number, handler in old.items():
+            signal.signal(number, handler)
+
+
 def exit_like(outcome: Outcome) -> NoReturn:
     """End benchtab the way the program ended.
 

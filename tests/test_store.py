@@ -253,3 +253,24 @@ def test_git_problems_are_reported(tmp_path, monkeypatch):
     assert "git could not read this repository" in warning
     monkeypatch.setenv("PATH", "")
     assert "git was not found" in find_store(cwd=tmp_path)[1]
+
+
+def test_a_note_changes_nothing_else(tmp_path):
+    store = Store(tmp_path)
+    run = Run(params={"threads": "8"}, note="old")
+    store.save(run, blobs={"stdout": b"x"})
+    path = store.runs / run.id / "run.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "from_the_future": 1}))
+    store.set_note(run.id, "new token=hunter2")
+    data = json.loads(path.read_text())
+    assert (data["note"], data["from_the_future"], data["params"]) == ("new token=<redacted>", 1, {"threads": "8"})
+    assert sorted(f.name for f in path.parent.iterdir()) == ["run.json", "stdout.gz"]
+
+
+def test_an_unusable_folder_is_noticed_early(tmp_path):
+    (tmp_path / "file").write_text("")
+    with pytest.raises(StoreError, match="can't store runs"):
+        Store(tmp_path / "file" / "store").check_writable()
+    store = Store(tmp_path / "new")
+    store.check_writable()
+    assert store.ids() == [] and list(store.runs.iterdir()) == []

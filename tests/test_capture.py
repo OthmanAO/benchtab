@@ -321,15 +321,15 @@ def test_lockfiles_and_compiler(repo):
 def test_slow_or_missing_compiler(repo, tmp_path, monkeypatch):
     (repo / "Makefile").write_text("")
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "cc").write_text("#!/bin/sh\nsleep 5\necho late\n")
+    (tmp_path / "bin" / "cc").write_text("#!/bin/sh\nexec sleep 20\n")
     (tmp_path / "bin" / "cc").chmod(0o755)
     (tmp_path / "bin" / "c++").write_text("#!/bin/sh\necho fakecc 1.2\necho more\n")
     (tmp_path / "bin" / "c++").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
-    monkeypatch.setattr(capture, "VERSION_TIMEOUT", 1)
+    monkeypatch.setattr(capture, "VERSION_TIMEOUT", 3)  # a busy Mac can take over 1 s to start a new script
     facts = gather(repo, "")
     assert facts.deps["compilers"] == {"c++": "fakecc 1.2"}
-    assert facts.warnings == ["cc --version took over 1 s, so its version was not recorded"]
+    assert facts.warnings == ["cc --version took over 3 s, so its version was not recorded"]
 
 
 def test_build_info(repo):

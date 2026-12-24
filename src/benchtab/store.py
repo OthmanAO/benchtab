@@ -24,7 +24,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 
 from . import ENV_PREFIX, NON_GIT_STORE_DIRNAME, SCHEMA_VERSION, STORE_DIRNAME
@@ -107,7 +107,7 @@ class Run:
         version = data.get("schema_version")
         if version != SCHEMA_VERSION:
             raise ValueError(f"written by another benchtab version (schema {version})")
-        for name, kind in (("params", dict), ("metrics", dict), ("command", list)):
+        for name, kind in (("params", dict), ("metrics", dict), ("command", list), ("machine", dict), ("code", dict)):
             if not isinstance(data.get(name, kind()), kind):
                 raise ValueError(f"bad {name}")
         known = {f.name: data[f.name] for f in fields(cls) if f.name in data}
@@ -178,6 +178,15 @@ class Store:
 
     # Writing
 
+    def check_writable(self) -> None:
+        """Called before a benchmark starts, so a full or read-only disk shows now and not
+        after hours of work."""
+        try:
+            self.runs.mkdir(parents=True, exist_ok=True)
+            tempfile.TemporaryFile(dir=self.runs).close()
+        except OSError as exc:
+            raise StoreError(f"can't store runs in {self.path} ({exc.strerror}); choose another folder with --dir") from exc
+
     def save(self, run: Run, blobs: Mapping[str, bytes] | None = None, env: Mapping[str, str] | None = None) -> Path:
         """Redact and write one run. Either the whole run appears or nothing does."""
         blobs = dict(blobs or {})
@@ -206,6 +215,20 @@ class Store:
                 shutil.rmtree(tmp, ignore_errors=True)
             raise StoreError(f"could not save the run in {self.runs}: {exc.strerror or exc}") from exc
         return final
+
+    def set_note(self, run_id: str, note: str) -> None:
+        """Replace a run's note. Everything else in its run.json stays as it was."""
+        run = replace(self.load(run_id), note=note)  # refuses a damaged run
+        path = self.runs / run_id / "run.json"
+        with self._locked():
+            data = json.loads(path.read_bytes())
+            data["note"] = scrub(run, {}, self.load_settings().get("redact", []))[0].note
+            fresh = path.with_name(".run.json-new")
+            try:
+                _write_synced(fresh, _to_json(data))
+                os.replace(fresh, path)
+            except OSError as exc:
+                raise StoreError(f"could not change run {short_id(run_id)}: {exc.strerror}") from exc
 
     def _sweep_stale_tmp(self) -> None:
         """Remove folders left by a benchtab that was killed while saving."""

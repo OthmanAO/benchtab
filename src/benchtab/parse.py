@@ -4,6 +4,7 @@ Pure functions: no files, processes or environment. In order: names, units, comm
 lines, redaction. Every table of programs, flags and units lives here, once.
 """
 
+import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -90,6 +91,35 @@ def to_display(value: float, unit: str | None) -> tuple[float, str | None]:
     """
     found = _lookup_unit(unit) if unit else None
     return (value * found[1], found[0]) if found else (value, unit)
+
+
+_THROUGHPUT = re.compile(r"(^|_)(tps|qps|rps|iops|bw|throughput|bandwidth|per_sec(ond)?)(_|$)")
+_LATENCY = re.compile(r"(^|_)(c?lat|latency|p\d+)(_|$)")
+
+
+def importance(name: str, unit: str | None) -> int:
+    """Sorts metrics for display: throughput, latency, then the rest. Tools often print
+    settings and totals first, which would push the result off a narrow screen."""
+    if (to_display(1, unit)[1] or "").endswith("/s") or _THROUGHPUT.search(name):
+        return 0
+    return 1 if _LATENCY.search(name) else 2
+
+
+def format_numbers(values: list[float]) -> list[str]:
+    """Five significant digits, never cutting whole digits. One precision for the whole
+    list, so the decimal points of a column line up."""
+    tiny = any(0 < abs(v) < 1e-7 or abs(v) >= 1e15 for v in values)
+    if tiny:
+        return [f"{v:.5g}" for v in values]
+    places = max((_places(v) for v in values), default=0)
+    return [f"{v:.{places}f}" for v in values]
+
+
+def _places(value: float) -> int:
+    if not value:
+        return 0
+    text = f"{value:.{max(0, 4 - math.floor(math.log10(abs(value))))}f}"
+    return len(text.partition(".")[2].rstrip("0"))
 
 
 # --- Command lines -----------------------------------------------------------
