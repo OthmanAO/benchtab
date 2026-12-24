@@ -20,7 +20,7 @@ from rich.console import Console
 from rich.text import Text
 
 from .parse import format_numbers, importance, normalize_name, to_display
-from .store import Run, run_time, short_id
+from .store import Metric, Run, run_time, short_id
 
 MAX_CELL = 32  # characters; longer text keeps its start and end
 GAP = 2  # spaces between columns
@@ -43,6 +43,7 @@ class Record:
     metrics: dict[str, float]
     units: dict[str, str | None]  # of the metrics
     facts: dict[str, object]
+    printed: dict[str, Metric]  # the metrics as the program printed them
 
 
 def read(run: Run, aliases: Mapping[str, str]) -> Record:
@@ -79,6 +80,7 @@ def read(run: Run, aliases: Mapping[str, str]) -> Record:
         {name: value for name, (value, _) in shown.items()},
         {name: unit for name, (_, unit) in shown.items()},
         facts,
+        {rename(name): m for name, m in run.metrics.items()},
     )
 
 
@@ -314,7 +316,7 @@ def _notes(records: list[Record], columns: Iterable[Column]) -> list[str]:
     for name in split:
         notes.append(f"warning: {name} was printed in units that can't be converted, so it has a column for each")
     seen = "".join(marks(r) for r in records)
-    legend = {"*": "had uncommitted changes", "!": "not everything was recorded", "?": "no metrics found in the output"}
+    legend = {"*": "had uncommitted changes", "!": "not everything was recorded", "?": "no metrics found"}
     if used := [f"{mark} {meaning}" for mark, meaning in legend.items() if mark in seen]:
         notes.append("   ".join(used))
     return notes
@@ -371,6 +373,8 @@ class Screen:
 
 
 def _when(run: Run) -> str:
+    if run.source == "import" and not (run.deps.get("import") or {}).get("dated"):
+        return "imported"  # its id holds the time of the import, which would mislead here
     started = time.localtime(run_time(run.id))
     return time.strftime("%m-%d %H:%M" if started.tm_year == time.localtime().tm_year else "%Y-%m-%d", started)
 
@@ -466,6 +470,12 @@ def _wanted_columns(records: list[Record], wanted: list[str], metrics: list[Colu
             label = min(names)
             columns.append(Column(label, kind, [get(r) for r in records], "s" if label == "wall" else None))
     return columns
+
+
+def show_mapping(screen: Screen, rows: list[tuple[str, str, str]]) -> None:
+    """What `benchtab import` made of each column: its header, its role, an example."""
+    head = [("column", "dim"), ("becomes", "dim"), ("example", "dim")]
+    screen.table([head, *([(tidy(a), ""), (b, "bold"), (tidy(c), "dim")] for a, b, c in rows)], [False] * 3)
 
 
 def show_comparison(screen: Screen, records: list[Record]) -> None:

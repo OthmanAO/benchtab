@@ -361,3 +361,89 @@ def test_windows_gets_a_clear_message():
     code = "import sys; sys.platform = 'win32'; sys.modules['fcntl'] = None; import benchtab.cli"
     done = subprocess.run([PY, "-c", code], capture_output=True, text=True)
     assert done.returncode == 1 and done.stderr == "benchtab: Windows is not supported; use Linux, macOS or WSL\n"
+
+
+# --- import and export -------------------------------------------------------
+
+SHEET = "Date,Num threads,Throughput (ops/s),Password\n2026-11-02,1,100,hunter2\n2026-11-03,2,190,hunter2\n"
+
+
+def test_import_joins_new_runs(bt, repo):
+    (repo / "old.csv").write_text(SHEET)
+    args = ("import", "old.csv", "--program", "kv", "--rename", "Num threads=threads")
+    code, out, err = bt(*args, "--dry-run")
+    assert code == 0 and "parameter threads" in out and "2 runs to import" in err and "nothing was imported" in err
+    assert not store().path.exists() and store().load_aliases() == {}
+
+    code, _, err = bt(*args)
+    assert code == 0 and "imported 2 runs" in err and "num_threads is now shown as threads" in err
+    assert store().load_aliases() == {"num_threads": "threads"}
+    assert "hunter2" not in "".join(p.read_text() for p in store().path.rglob("*.json"))
+    assert bt("run", "-q", "--program", "kv", "--", *bench("throughput=300 ops/s"), "--num-threads=4")[0] == 0
+    out = bt("ls", "--cols", "threads,throughput")[1]
+    assert "kv: 3 runs" in out and "num_threads" not in out
+    assert [line.split()[-2:] for line in out.splitlines() if line.split()[-1:] in (["100"], ["190"], ["300"])] == [
+        ["1", "100"], ["2", "190"], ["4", "300"],
+    ]  # fmt: skip
+
+    assert "imported 0 runs; 2 runs already here" in bt(*args)[2]
+    assert "moved 2 runs imported from old.csv to the trash" in bt("import", "--undo")[2]
+    assert [r.source for r in runs()] == ["run"]
+    assert bt("import", "--undo")[0] == 2
+    assert "imported 2 runs" in bt(*args)[2]
+
+
+def test_undo_takes_only_the_last_import(bt, repo):
+    for n in (1, 2):
+        (repo / f"{n}.csv").write_text(f"threads,tps\n{n},5\n")
+        assert bt("import", f"{n}.csv", "--program", "kv")[0] == 0
+    bt("import", "--undo")
+    assert [r.params["threads"] for r in runs()] == ["1"]
+
+
+def test_undated_rows_say_imported(bt, repo):
+    (repo / "a.csv").write_text("threads,tps\n1,5\n")
+    bt("import", "a.csv", "--program", "kv")
+    assert " imported " in bt("ls")[1]
+
+
+def test_export_takes_the_filters_of_ls(bt, repo):
+    (repo / "a.csv").write_text("threads,tps\n1,5\n2,6\n3,7\n")
+    bt("import", "a.csv", "--program", "kv")
+    code, out, err = bt("export", "--csv", "--where", "threads>=2")
+    assert code == 0 and len(out.splitlines()) == 3 and "exported 2 runs" in err
+    (repo / "b.csv").write_text(out)
+    assert bt("import", "b.csv", "--dir", repo / "other")[0] == 0
+    assert bt("export", "--dir", repo / "other")[1] == out
+
+
+def test_export_leaves_out_sweep_scripts(bt):
+    from benchtab.store import Run, new_run_id
+
+    for kind in ("run", "group"):
+        store().save(Run(id=new_run_id(), kind=kind, program="kv", status="completed"))
+    assert len(bt("export", "--all")[1].splitlines()) == 2
+
+
+def test_renaming_a_note_column_changes_no_other_run(bt, repo):
+    (repo / "a.csv").write_text("threads,tps,Remark here\n1,5,hello\n")
+    assert bt("import", "a.csv", "--program", "kv", "--rename", "Remark here=note")[0] == 0
+    assert runs()[0].note == "hello" and store().load_aliases() == {}
+
+
+def test_export_of_nothing(bt):
+    code, out, err = bt("export")
+    assert code == 0 and out == "" and "exported 0 runs" in err
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ((), "which file"), (("no.csv", "--program", "x"), "can't read"), (("a.csv",), "--program"),
+        (("a.csv", "--program", "x", "--rename", "tps"), "OLD=NEW"), (("a.csv", "--program", "x", "--param-cols", "zz"), "no column 'zz'"),
+    ],
+)  # fmt: skip
+def test_import_mistakes_change_nothing(bt, repo, args, message):
+    (repo / "a.csv").write_text("threads,tps\n1,5\n")
+    code, _, err = bt("import", *args)
+    assert code == 2 and message in err and "Traceback" not in err and not store().path.exists()

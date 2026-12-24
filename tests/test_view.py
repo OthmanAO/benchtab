@@ -236,7 +236,7 @@ def test_marks():
     odd = record(1, code={"sha": "b" * 40, "dirty": True}, capture_incomplete=["output_truncated"])
     assert (view.marks(clean), view.marks(odd)) == ("", "*!?")
     text = ls([clean, odd])
-    assert "* had uncommitted changes   ! not everything was recorded   ? no metrics found in the output" in text
+    assert "* had uncommitted changes   ! not everything was recorded   ? no metrics found" in text
     assert "had uncommitted" not in ls([clean, clean])
 
 

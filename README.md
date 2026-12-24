@@ -26,8 +26,20 @@ Your benchmark behaves as it would without `benchtab`: same output, same exit co
 | `benchtab compare last~1 last` | runs side by side, with the change from the first |
 | `benchtab note last "baseline"` | writes a note on a run |
 | `benchtab rm last`, `restore` | moves a run to the trash, and back |
+| `benchtab import FILE.csv --program NAME` | adds an existing spreadsheet, one row per run. `--dry-run` shows the result first, `--undo` takes it back |
+| `benchtab export > runs.csv` | writes the table as CSV; takes the same filters as `ls` |
 | `benchtab where` | where the runs are stored, and how much space they use |
 | `benchtab gc` | deletes old output or the trash for good, after asking |
+
+### Bring your spreadsheet
+
+```bash
+benchtab import results.csv --program db_bench --dry-run
+```
+
+This shows what each column becomes: a setting, a result, a date, a commit or a note. Correct a wrong guess with `--param-cols`, `--metric-cols` or `--skip-cols`, and use `--rename "Num threads=threads"` when your spreadsheet and your benchmark use different names. Then run it again without `--dry-run`. When you add rows to the file later, import it again: rows already imported are skipped. A row you changed counts as new.
+
+benchtab needs one row per run. If one setting runs across the top (a column each for 1, 2 and 4 threads), reshape the sheet first.
 
 Runs are stored on your computer only, inside the repository's `.git/benchtab` (or `.benchtab` outside a repository). Passwords in arguments and environment variables are redacted. Program output and uncommitted changes to tracked files are stored as they are.
 

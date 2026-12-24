@@ -53,6 +53,10 @@ def new_run_id(now: float | None = None) -> str:
     return "".join(_ALPHABET[(n >> shift) & 31] for shift in range(125, -1, -5))
 
 
+def is_run_id(text: str) -> bool:
+    return bool(_ID.fullmatch(text))
+
+
 def run_time(run_id: str) -> float:
     """When the run started, in epoch seconds, read from its id."""
     ms = 0
@@ -107,7 +111,7 @@ class Run:
         version = data.get("schema_version")
         if version != SCHEMA_VERSION:
             raise ValueError(f"written by another benchtab version (schema {version})")
-        for name, kind in (("params", dict), ("metrics", dict), ("command", list), ("machine", dict), ("code", dict)):
+        for name, kind in (("params", dict), ("metrics", dict), ("command", list), ("machine", dict), ("code", dict), ("deps", dict)):
             if not isinstance(data.get(name, kind()), kind):
                 raise ValueError(f"bad {name}")
         known = {f.name: data[f.name] for f in fields(cls) if f.name in data}

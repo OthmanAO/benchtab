@@ -2,6 +2,7 @@
 
     run      parse -> gather -> launch -> extract -> save -> end like the program
     ls, compare            store -> view
+    import, export         sheet -> store, store -> sheet
     note, where, rm, restore, gc      store
 
 The table goes to stdout. Everything `run` says goes to stderr, because stdout belongs to
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from .capture import CaptureError, Facts, Outcome, exit_like, gather, hold_signals, join_parent, launch
 from .extract import compile_pattern, extract
-from .parse import format_numbers, importance, label_params, parse_argv, scrub_text, to_display
+from .parse import format_numbers, importance, label_params, normalize_name, parse_argv, scrub_text, split_unit, to_display
 from .store import Run, Store, StoreError, find_store, short_id
 
 
@@ -41,10 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     from_view = ()
     try:
         args = _parser().parse_args(argv)
-        if args.command in (_ls, _compare):  # `run` doesn't wait for the table library to load
+        if args.command is not _run:  # which doesn't wait for the table library to load
+            from .sheet import SheetError
             from .view import ViewError
 
-            from_view = (ViewError,)
+            from_view = (ViewError, SheetError)
         return args.command(args) or 0
     except (Problem, StoreError, CaptureError, *from_view) as exc:
         say(str(exc))
@@ -157,16 +159,22 @@ def _saved(run: Run) -> str:
 def _ls(args: argparse.Namespace) -> None:
     from . import view
 
+    chosen = _selection(args)
+    if args.sort and chosen.records:
+        chosen.records = view.sort(chosen.records, args.sort, args.desc)
+    view.show_runs(_screen(), chosen, _names(args.cols))
+
+
+def _selection(args: argparse.Namespace):
+    """The runs that --program, --all, --since and --where ask for."""
+    from . import view
+
     records = _records(args)
     where = [view.Condition.parse(text) for text in args.where]
     since = _since(args.since) if args.since else None
-    chosen = view.select(
+    return view.select(
         records, program=args.program, all_programs=args.all_programs, unfinished=args.all, since=since, where=where
     )
-    if args.sort and chosen.records:
-        chosen.records = view.sort(chosen.records, args.sort, args.desc)
-    wanted = [name.strip() for group in args.cols for name in group.split(",") if name.strip()]
-    view.show_runs(_screen(), chosen, wanted)
 
 
 def _compare(args: argparse.Namespace) -> None:
@@ -192,6 +200,108 @@ def _screen():
     from .view import Screen
 
     return Screen(shutil.get_terminal_size().columns if sys.stdout.isatty() else None)
+
+
+# --- import and export -------------------------------------------------------
+
+
+def _import(args: argparse.Namespace) -> None:
+    from . import sheet, view
+
+    store, _ = _open_store(args)
+    if args.undo:
+        return _undo_import(store)
+    if not args.file:
+        raise Problem(f"which file? e.g. {NAME} import results.csv --program db_bench --dry-run")
+    options = sheet.Options(
+        _names(args.param_cols), _names(args.metric_cols), _names(args.skip_cols), date_format=args.date_format
+    )
+    for text in args.rename:
+        old, eq, new = text.partition("=")
+        if not eq or not old.strip() or not normalize_name(new):
+            raise Problem(f"--rename needs OLD=NEW, got {text!r}")
+        options.rename[old.strip()] = new.strip()
+
+    aliases, runs = store.load_aliases(), list(store.iter_runs(warn=say))
+    known: dict[str, str] = {}
+    for run in runs:
+        if run.source == "run" and args.program in (None, run.program):
+            known |= {aliases.get(name, name): "param" for name in run.params}
+            known |= {aliases.get(name, name): "metric" for name in run.metrics}
+    path = Path(args.file).expanduser()
+    table = sheet.read(path)
+    columns, notes = sheet.map_columns(table, options, aliases, known)
+    found = sheet.to_runs(
+        table, columns, file=path.name, program=args.program, date_format=args.date_format,
+        stored=set(store.ids()), trashed=set(store.trashed_ids()),
+        imported={run.deps["import"].get("sha256") for run in runs if isinstance(run.deps.get("import"), dict)},
+    )  # fmt: skip
+
+    screen = _screen()
+    view.show_mapping(screen, [(c.header, _becomes(c), c.example()) for c in columns])
+    print(flush=True)
+    for text in notes + found.notes:
+        say(f"warning: {text}")
+    already = f"; {_count(found.known)} already here" if found.known else ""
+    if args.dry_run:
+        if found.runs:
+            shown = view.Selection([view.read(run, aliases) for run in found.runs[:10]])
+            shown.title = f"The first {len(shown.records)} of {len(found.runs)}" if len(found.runs) > 10 else "The runs"
+            view.show_runs(screen, shown)
+        say(f"nothing was imported: this was a trial. {_count(len(found.runs))} to import{already}")
+        return
+    store.check_writable()
+    done = 0
+    try:
+        for run in found.runs:
+            store.save(run)
+            done += 1
+    finally:
+        if done < len(found.runs):
+            say(f"stopped after {done} of {_count(len(found.runs))}; import the file again to add the rest")
+    names = {c.name for c in columns if c.role in ("param", "metric")}  # a note or date has no name to change
+    renamed = {split_unit(old)[0]: split_unit(new)[0] for old, new in options.rename.items()}
+    renamed = {old: new for old, new in renamed.items() if new in names and old != new}
+    if renamed:
+        store.update_aliases(renamed)
+        say("in every run, " + ", ".join(f"{old} is now shown as {new}" for old, new in renamed.items()))
+    say(f"imported {_count(done)}{already}{f'; undo with: {NAME} import --undo' if done else ''}")
+
+
+def _becomes(column) -> str:
+    if column.role == "skip":
+        return "(left out)"
+    if column.role == "param":
+        return f"parameter {column.name}"
+    if column.role == "metric":
+        return f"result {column.name}{f' in {column.unit}' if column.unit else ''}"
+    return {"when": "date", "run": "run id", "wall": "wall time", "repo": "code version"}.get(column.role, column.role)
+
+
+def _undo_import(store: Store) -> None:
+    runs = [run for run in store.iter_runs(warn=say) if run.source == "import" and run.parent]
+    if not runs:
+        raise Problem("there is no import to undo")
+    last = max(run.parent for run in runs)
+    batch = [run for run in runs if run.parent == last]
+    for run in batch:
+        store.remove(run.id)
+    say(f"moved {_count(len(batch))} imported from {batch[0].deps['import']['file']} to the trash")
+
+
+def _export(args: argparse.Namespace) -> None:
+    from . import sheet
+
+    chosen = _selection(args)
+    records = [r for r in chosen.records if r.run.kind == "run"]
+    if records:
+        sheet.write(records, sys.stdout)
+        sys.stdout.flush()
+    say("; ".join([f"exported {_count(len(records))}", *chosen.hidden]))
+
+
+def _names(groups: list[str]) -> list[str]:
+    return [name.strip() for group in groups for name in group.split(",") if name.strip()]
 
 
 # --- The store ---------------------------------------------------------------
@@ -320,14 +430,29 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND", help="the benchmark, exactly as you would type it")
 
     ls = add("ls", _ls, "Show a table of runs.")
-    ls.add_argument("--program", metavar="NAME", help="show this program instead of the last one used")
-    ls.add_argument("--all-programs", action="store_true", help="show every program")
-    ls.add_argument("--all", action="store_true", help="include failed and interrupted runs, and sweep scripts")
-    ls.add_argument("--where", metavar="CONDITION", **many, help="e.g. threads=8, 'tps>1000' or 'note~baseline' (repeatable)")
-    ls.add_argument("--since", metavar="WHEN", help="an age such as 7d or 12h, or a date")
+    export = add("export", _export, "Write runs as CSV to standard output, for a spreadsheet or another computer.")
+    export.add_argument("--csv", action="store_true", help="the only format, so it may be left out")
+    for command in (ls, export):
+        command.add_argument("--program", metavar="NAME", help="this program instead of the last one used")
+        command.add_argument("--all-programs", action="store_true", help="every program")
+        command.add_argument("--all", action="store_true", help="include failed and interrupted runs")
+        command.add_argument("--where", metavar="CONDITION", **many, help="e.g. threads=8, 'tps>1000' or 'note~baseline' (repeatable)")
+        command.add_argument("--since", metavar="WHEN", help="an age such as 7d or 12h, or a date")
     ls.add_argument("--cols", metavar="A,B,C", **many, help="show these columns")
     ls.add_argument("--sort", metavar="COLUMN", help="smallest first (default: by time)")
     ls.add_argument("--desc", action="store_true", help="with --sort: largest first")
+
+    load = add("import", _import, "Add the rows of a CSV file as runs.")
+    load.add_argument("file", nargs="?", metavar="FILE", help="one row per run, with column names at the top")
+    load.add_argument("--csv", action="store_true", help="the only format, so it may be left out")
+    load.add_argument("--program", metavar="NAME", help="the program these results are from")
+    load.add_argument("--dry-run", action="store_true", help="show what would be imported, and change nothing")
+    load.add_argument("--param-cols", metavar="A,B", **many, help="these columns are settings")
+    load.add_argument("--metric-cols", metavar="A,B", **many, help="these columns are results")
+    load.add_argument("--skip-cols", metavar="A,B", **many, help="leave these columns out")
+    load.add_argument("--rename", metavar="OLD=NEW", **many, help="use another name for a column, here and in every run")
+    load.add_argument("--date-format", metavar="FORMAT", help="how dates are written, e.g. %%d/%%m/%%Y")
+    load.add_argument("--undo", action="store_true", help="move the runs of the last import to the trash")
 
     reference = "a run id from ls, or last, last~1, ..."
     compare = add("compare", _compare, "Show runs side by side, with changes from the first.")
