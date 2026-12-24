@@ -1,4 +1,4 @@
-"""Gathers the facts around a run: code version, machine, dependencies and environment.
+"""Runs a benchmark and gathers the facts around it.
 
     gather() -> git state   commit, diff of tracked changes, untracked files
              -> program     hash of the benchmark itself, when it is built locally
@@ -7,26 +7,42 @@
 It runs before the benchmark starts, so its cost is bounded: every cap below marks the
 run as incomplete instead of making the user wait. A fact that can't be read becomes a
 warning and never stops the run.
+
+    launch() -> child       stdout, stderr --pipes (or one pty)--> _Tape, kept for the store
+                                                    and --> our own output, as it arrives
+                signals --> child, unless the terminal already sent them to it
+                child exits -> read what is left -> Outcome -> exit_like()
+
+One thread does all of it: a single select() waits for output, signals and the exit.
 """
 
 import contextlib
+import errno
+import fcntl
 import hashlib
 import io
 import json
 import os
 import platform
 import re
+import selectors
 import shutil
+import signal
 import stat
 import subprocess
+import sys
 import tarfile
+import tempfile
+import termios
 import threading
+import time
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NoReturn
 
-from . import ENV_PREFIX
+from . import ENV_PREFIX, NAME
 from .store import git_folder
 
 MAX_STORED = 10_000_000  # bytes of diffs and untracked text kept per run
@@ -37,6 +53,13 @@ MAX_PROGRAM = 1_000_000_000
 MAX_BUILD_INFO = 10_000
 GIT_TIMEOUT = 30  # seconds
 VERSION_TIMEOUT = 10  # seconds
+
+STORED_HEAD = 1_000_000  # bytes of each output stream kept in the store: the start...
+STORED_TAIL = 4_000_000  # ...and the end
+READ_TAIL = 10_000_000  # bytes searched for metrics, on top of the start; takes about 4 s
+QUIET = 0.2  # seconds without output, after the program exits, before we stop reading
+MAX_DRAIN = 3  # seconds to wait for more when something else is still printing...
+MAX_LATE = 2_000_000  # ...and bytes to read from it. A program's own last output is smaller: it fits in a pipe
 
 ENV_NAMES = frozenset({"PATH", "LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONPATH"})
 ENV_PREFIXES = ("DYLD_", "OMP_", "MKL_", "OPENBLAS_", "CUDA_", ENV_PREFIX + "PARAM_")
@@ -432,3 +455,345 @@ def _cpu_model(cpuinfo: str) -> str | None:
     if "CPU part" in fields:
         return f"ARM implementer {fields.get('CPU implementer')} part {fields['CPU part']}"
     return None
+
+
+# --- Running the benchmark ---------------------------------------------------
+
+_RELAYED = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+_INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # SIGQUIT only asks a JVM for a thread dump
+
+
+@dataclass
+class Outcome:
+    status: str = "completed"  # as in Run.status
+    exit_code: int = 0  # as a shell reports it: 128 + N when killed by signal N
+    signal: int | None = None  # what killed the program, for exit_like
+    wall_seconds: float | None = None
+    capture: str = "pipe"  # "pipe" or "pty"
+    nested: bool = False  # the program called benchtab itself, so this run is only a group
+    stdout: str = ""  # for extract(): far more than what is stored
+    stderr: str = ""
+    blobs: dict[str, bytes] = field(default_factory=dict)
+    incomplete: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+def launch(command: list[str], run_id: str, *, use_pty: bool = False, environ: Mapping[str, str] = os.environ) -> Outcome:
+    """Run the benchmark as if benchtab weren't there, and keep a copy of what it prints.
+
+    Must be called from the main thread, because it handles signals.
+    """
+    outcome = Outcome()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pty = None
+    if use_pty:
+        try:
+            pty = _open_pty()
+            outcome.capture = "pty"
+        except (OSError, termios.error) as exc:
+            outcome.warnings.append(f"--pty is not available here ({exc.args[-1]}), so output went through pipes")
+    with _nesting_folder(run_id) as folder, _Relay() as relay:
+        env = {**environ, ENV_PREFIX + "RUN_ID": run_id, ENV_PREFIX + "RUN_DIR": str(folder)}
+        started = time.perf_counter()
+        try:
+            child = _spawn(command, env, pty[1] if pty else subprocess.PIPE)
+        except OSError as exc:
+            for fd in pty or ():
+                os.close(fd)
+            outcome.status = "failed"
+            outcome.exit_code, reason = _why_not_started(command[0], env, exc)
+            outcome.warnings.append(reason)
+            return outcome
+        relay.attach(child)
+
+        tapes = {"stdout": _Tape()} if pty else {"stdout": _Tape(), "stderr": _Tape()}
+        fds = {pty[0]: 1} if pty else {child.stdout.fileno(): 1, child.stderr.fileno(): 2}
+        streams = {fd: (tape, to) for (fd, to), tape in zip(fds.items(), tapes.values(), strict=True)}
+        try:
+            cut_off = _follow(relay, streams, pty[1] if pty else None)
+        finally:
+            for pipe in (child.stdout, child.stderr):
+                if pipe:
+                    pipe.close()
+            if pty:
+                os.close(pty[0])
+        outcome.wall_seconds = relay.ended - started
+        with contextlib.suppress(OSError):  # the program may have emptied the temporary folder
+            outcome.nested = any(file.name != _LOCK for file in folder.iterdir())
+
+    code = child.returncode
+    outcome.signal = -code if code < 0 else None
+    outcome.exit_code = 128 - code if code < 0 else code
+    if outcome.signal in _RELAYED or any(s in _INTERRUPTS for s in relay.received):
+        outcome.status = "interrupted"
+    elif code:
+        outcome.status = "failed"
+    if cut_off:
+        outcome.warnings.append(
+            f"something {command[0]} started is still running and holds its output open. benchtab stopped reading, "
+            "so that process may stop when it next prints; send its output to a file to avoid this"
+        )
+    outcome.stdout, outcome.stderr = tapes["stdout"].text(), tapes["stderr"].text() if "stderr" in tapes else ""
+    outcome.blobs = {name: tape.stored() for name, tape in tapes.items()}
+    if any(tape.size > STORED_HEAD + STORED_TAIL for tape in tapes.values()):
+        outcome.incomplete.append("output_truncated")
+    if any(tape.size > STORED_HEAD + READ_TAIL for tape in tapes.values()):
+        outcome.incomplete.append("metrics_truncated")
+        outcome.warnings.append(
+            f"the output is very long: only the first {STORED_HEAD // 10**6} MB and "
+            f"last {READ_TAIL // 10**6} MB were searched for metrics"
+        )
+    return outcome
+
+
+def exit_like(outcome: Outcome) -> NoReturn:
+    """End benchtab the way the program ended.
+
+    After Ctrl-C a shell stops its loop only if the command died from the signal. With a
+    plain exit(130), `for t in 1 2 4; do benchtab run ...; done` would carry on.
+    """
+    with contextlib.suppress(OSError):
+        sys.stdout.flush()
+        sys.stderr.flush()
+    if outcome.signal in _INTERRUPTS:
+        signal.signal(outcome.signal, signal.SIG_DFL)
+        os.kill(os.getpid(), outcome.signal)
+    sys.exit(outcome.exit_code)
+
+
+def _spawn(command: list[str], env: Mapping[str, str], out: int) -> subprocess.Popen:
+    """Start the program in our own process group and with our own stdin, so that Ctrl-C,
+    Ctrl-Z and typed input reach it as usual."""
+    err = subprocess.STDOUT if out != subprocess.PIPE else out
+    try:
+        return subprocess.Popen(command, stdout=out, stderr=err, env=env, bufsize=0)
+    except OSError as exc:
+        script = shutil.which(command[0], path=env.get("PATH"))
+        if exc.errno != errno.ENOEXEC or not script or _is_binary(script):
+            raise
+    # A script without a #! line. Shells run those themselves, so we do too.
+    return subprocess.Popen(["/bin/sh", script, *command[1:]], stdout=out, stderr=err, env=env, bufsize=0)
+
+
+def _is_binary(path: str) -> bool:
+    with open(path, "rb") as file:
+        return b"\0" in file.read(4096)
+
+
+def _why_not_started(program: str, env: Mapping[str, str], exc: OSError) -> tuple[int, str]:
+    """The exit code a shell would give, and one line for the user."""
+    if exc.errno == errno.ENOENT:
+        if shutil.which(program, path=env.get("PATH")):
+            return 127, f"{program}: the interpreter in its first line (#!) was not found"
+        return 127, f"{program}: command not found"
+    return 126, f"{program}: could not be started ({exc.strerror})"
+
+
+def _open_pty() -> tuple[int, int]:
+    """A terminal for the program to print to: (our end, its end)."""
+    ours, its = os.openpty()
+    try:
+        settings = termios.tcgetattr(its)
+        settings[1] &= ~termios.OPOST  # else every \n is stored as \r\n
+        termios.tcsetattr(its, termios.TCSANOW, settings)
+        for fd in (1, 2, 0):
+            with contextlib.suppress(OSError):
+                columns, rows = os.get_terminal_size(fd)
+                termios.tcsetwinsize(its, (rows, columns))
+                break
+    except (OSError, termios.error):
+        os.close(ours)
+        os.close(its)
+        raise
+    return ours, its
+
+
+class _Relay:
+    """Catches the signals that would stop benchtab and passes them to the program, so
+    benchtab outlives it and can save the run."""
+
+    def __enter__(self) -> "_Relay":
+        self.child: subprocess.Popen | None = None
+        self.received: list[int] = []
+        self.ended: float | None = None  # when the program exited
+        # Python writes a byte to `woken` at every signal, which ends the wait in _follow.
+        self.wakeup, self.woken = os.pipe()
+        os.set_blocking(self.wakeup, False)
+        os.set_blocking(self.woken, False)
+        self.old_wakeup = signal.set_wakeup_fd(self.woken, warn_on_full_buffer=False)
+        self.old = {signal.SIGCHLD: signal.signal(signal.SIGCHLD, self._check_exit)}
+        for number in _RELAYED:
+            if signal.getsignal(number) != signal.SIG_IGN:  # nohup and background jobs ignore some; keep that
+                self.old[number] = signal.signal(number, self._handle)
+        return self
+
+    def __exit__(self, *_) -> None:
+        for number, handler in self.old.items():
+            signal.signal(number, handler)
+        signal.set_wakeup_fd(self.old_wakeup)
+        os.close(self.wakeup)
+        os.close(self.woken)
+
+    def attach(self, child: subprocess.Popen) -> None:
+        early, self.child = list(self.received), child
+        for number in early:  # arrived while the program was starting, so it may have missed them
+            child.send_signal(number)
+        self._check_exit()
+
+    def _check_exit(self, *_) -> None:
+        # Done in the handler, so the time is right even while we are stuck printing to a paused `less`.
+        if self.child and self.ended is None and self.child.poll() is not None:
+            self.ended = time.perf_counter()
+
+    def _handle(self, number: int, _frame) -> None:
+        self.received.append(number)
+        # Ctrl-C reaches every process in the foreground group, so the program already has
+        # it. A second copy would make many programs skip their clean shutdown.
+        if self.child and (number == signal.SIGTERM or not _in_foreground()):
+            self.child.send_signal(number)
+
+
+def _in_foreground() -> bool:
+    """Do Ctrl-C and friends reach us from a terminal?"""
+    try:
+        terminal = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
+    except OSError:
+        return False
+    try:
+        return os.tcgetpgrp(terminal) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(terminal)
+
+
+class _Tape:
+    """Everything a stream printed, up to a limit: its start and a long end."""
+
+    def __init__(self):
+        self.size = 0
+        self.head = bytearray()
+        self.tail = bytearray()
+
+    def add(self, data: bytes) -> None:
+        self.size += len(data)
+        room = STORED_HEAD - len(self.head)
+        if room > 0:
+            self.head += data[:room]
+            data = data[room:]
+        self.tail += data
+        if len(self.tail) > READ_TAIL * 1.25:  # trimming at every read would be slow
+            del self.tail[:-READ_TAIL]
+
+    def _joined(self, limit: int, note: str) -> bytes:
+        if self.size <= len(self.head) + limit:
+            return bytes(self.head + self.tail)
+        left_out = self.size - len(self.head) - limit
+        return bytes(self.head) + note.format(left_out).encode() + bytes(self.tail[-limit:])
+
+    def stored(self) -> bytes:
+        return self._joined(STORED_TAIL, f"\n[{NAME}: {{}} bytes left out here]\n")
+
+    def text(self) -> str:
+        return self._joined(READ_TAIL, "\n").decode(errors="replace")
+
+
+def _follow(relay: _Relay, streams: dict[int, tuple[_Tape, int]], its_end: int | None) -> bool:
+    """Copy output until the program has exited and everything it printed is read.
+
+    Returns whether another process still held the output open. `its_end` is the program's
+    end of the pty. We keep it open until the output is read, because macOS throws unread
+    output away when the last one closes.
+    """
+    reading, listening = set(streams), {to for _, to in streams.values()}
+    waited = late = 0
+    with selectors.DefaultSelector() as selector:
+        for fd in (relay.wakeup, *streams):
+            selector.register(fd, selectors.EVENT_READ)
+        while reading or relay.ended is None:
+            ended, before = relay.ended, time.perf_counter()
+            ready = selector.select(None if ended is None else QUIET)
+            waited += time.perf_counter() - before if ended else 0
+            for key, _ in ready:
+                if key.fd == relay.wakeup:
+                    with contextlib.suppress(BlockingIOError):
+                        os.read(relay.wakeup, 4096)
+                    continue
+                tape, to = streams[key.fd]
+                if data := _read(key.fd):
+                    tape.add(data)
+                    late += len(data) if ended else 0
+                    if to in listening and not _pass_on(to, data):
+                        listening.discard(to)  # e.g. `| head` has gone; the run still counts
+                else:
+                    selector.unregister(key.fd)
+                    reading.discard(key.fd)
+            if ended and reading and (not ready or waited > MAX_DRAIN or late > MAX_LATE):
+                if its_end is None:
+                    return True
+                os.close(its_end)
+                its_end = None
+    if its_end is not None:
+        os.close(its_end)
+    return False
+
+
+def _read(fd: int) -> bytes:
+    try:
+        return os.read(fd, 65536)
+    except OSError as exc:
+        if exc.errno == errno.EIO:  # how Linux reports the end of a pty
+            return b""
+        raise
+
+
+def _pass_on(fd: int, data: bytes) -> bool:
+    """Print to our own stdout or stderr. False if nobody is there to read it."""
+    left = memoryview(data)
+    while left:
+        try:
+            left = left[os.write(fd, left) :]
+        except BlockingIOError:
+            with selectors.DefaultSelector() as selector:
+                selector.register(fd, selectors.EVENT_WRITE)
+                selector.select()
+        except OSError:
+            return False
+    return True
+
+
+# --- Runs inside runs --------------------------------------------------------
+
+_LOCK = "lock"
+
+
+@contextlib.contextmanager
+def _nesting_folder(run_id: str) -> Iterator[Path]:
+    """Where benchtab runs started by this program leave their id. The lock lasts as long
+    as we do, so a shell that outlives this run can't link later runs to it."""
+    try:
+        made = tempfile.TemporaryDirectory(prefix=f"{NAME}-", ignore_cleanup_errors=True)
+        lock = open(Path(made.name) / _LOCK, "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except OSError as exc:
+        raise CaptureError(f"could not create a temporary folder: {exc.strerror}") from exc
+    with made as folder, lock:
+        yield Path(folder)
+
+
+def join_parent(run_id: str, environ: Mapping[str, str] = os.environ) -> str | None:
+    """The id of the run this one was started from, if that run is still going. Tells it
+    that it has a child, so it won't store the child's numbers as its own."""
+    parent, folder = environ.get(ENV_PREFIX + "RUN_ID"), environ.get(ENV_PREFIX + "RUN_DIR")
+    if not parent or not folder:
+        return None
+    try:
+        with open(Path(folder) / _LOCK) as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return None  # nobody holds it: that run was killed
+    except BlockingIOError:
+        (Path(folder) / run_id).touch()
+        return parent
+    except OSError:
+        return None
