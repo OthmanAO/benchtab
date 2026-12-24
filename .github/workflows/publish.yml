@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
-      - run: uv run --python ${{ matrix.python }} --with pytest --with-editable . pytest -q
+      - run: uv run --python ${{ matrix.python }} --with pytest --with pyyaml --with-editable . pytest -q
 
   build:
     needs: test

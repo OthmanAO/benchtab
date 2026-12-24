@@ -19,7 +19,7 @@ from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
 
-from .parse import format_numbers, importance, normalize_name, to_display
+from .parse import CONFIG_PREFIX, format_numbers, importance, normalize_name, to_display
 from .store import Metric, Run, run_time, short_id
 
 MAX_CELL = 32  # characters; longer text keeps its start and end
@@ -101,6 +101,12 @@ def finder(records: list[Record], wanted: str) -> tuple[str, set[str], Callable[
         every |= known
         if names := {name for name in known if normalize_name(name) == key}:
             return kind, names, lambda r, p=part, n=names: next((getattr(r, p)[x] for x in n if x in getattr(r, p)), None)
+    # `iodepth` finds `cfg.iodepth`, unless files have several settings of that name
+    inside = {name for name in every if name.startswith(CONFIG_PREFIX) and normalize_name(name.rpartition(".")[2]) == key}
+    if len(inside) == 1:
+        return finder(records, *inside)
+    if inside:
+        raise ViewError(f"several columns are called {wanted!r}: {', '.join(sorted(inside))}")
     metrics = {name for r in records for name in r.run.metrics if f"{normalize_name(name)}_count" == key}
     if metrics:  # how many times a metric was printed
         return "fact", {wanted}, lambda r: next((r.run.metrics[x].count for x in metrics if x in r.run.metrics), None)

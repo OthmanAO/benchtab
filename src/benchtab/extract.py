@@ -18,7 +18,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from .parse import REDACTED, is_known_unit, is_secret_name, normalize_name, split_unit, to_display
+from .parse import CONFIG_PREFIX, REDACTED, is_known_unit, is_secret_name, normalize_name, split_unit, to_display
 from .store import Metric
 
 MAX_METRICS = 500  # more than this is a log, not a result
@@ -129,17 +129,22 @@ def _read_stream(lines: list[str], found: _Found) -> None:
 def _drop_echoes(found: _Found, params: Mapping[str, str]) -> dict[str, Metric]:
     """Programs often print their settings back. A different value is kept as `<name>.out`."""
     metrics = {}
+    from_files = {name.rpartition(".")[2]: value for name, value in params.items() if name.startswith(CONFIG_PREFIX)}
     for name, metric in found.items():
         if name not in params:
-            metrics[name] = metric
+            if not _same(from_files.get(name), metric.value):
+                metrics[name] = metric
         elif params[name] != REDACTED and not is_secret_name(name):
-            try:
-                same = float(params[name]) == metric.value
-            except ValueError:
-                same = False
-            if not same:
+            if not _same(params[name], metric.value):
                 metrics[f"{name}.out"] = metric
     return metrics
+
+
+def _same(setting: str | None, value: float) -> bool:
+    try:
+        return setting is not None and float(setting) == value
+    except ValueError:
+        return False
 
 
 def _suspect_percentiles(metrics: dict[str, Metric]) -> list[str]:

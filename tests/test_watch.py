@@ -3,12 +3,13 @@ so many of these run the script both ways and compare."""
 # ruff: noqa: F811 (the fixtures of test_cli_e2e are used here too)
 
 import os
+import shlex
 import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
-from test_cli_e2e import BENCHTAB, PY, bt, repo, runs, store  # noqa: F401
+from test_cli_e2e import BENCHTAB, PY, WAITING, bt, repo, runs, store  # noqa: F401
 from test_launch import Terminal, wait_for
 
 from benchtab import watch
@@ -162,7 +163,7 @@ def test_a_benchmark_runs_even_if_it_cannot_be_recorded(bt, program):
 
 def test_ctrl_c_records_the_call_and_stops_the_script(program, tmp_path):
     up = tmp_path / "up"
-    program(body=f"echo tps=5; touch '{up}'; sleep 20")
+    program(body=f"exec {shlex.join([PY, '-c', WAITING, str(up)])}")
     terminal = Terminal([*BENCHTAB, "watch", "--record", "mybench", sweep(SWEEP)])
     wait_for(up)
     os.write(terminal.fd, b"\x03")

@@ -259,10 +259,20 @@ def test_a_benchmark_finishes_when_nobody_reads_it():
 LOOP = 'for i in 1 2 3; do "$@"; done'
 
 
+# Prints a result, creates a file and waits. Not a shell script with `sleep`: a shell can miss
+# a Ctrl-C in the instant it starts a command, with or without benchtab.
+WAITING = """if True:
+    import signal, sys, time
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    print("tps=5", flush=True)
+    open(sys.argv[1], "w").close()
+    time.sleep(20)
+"""
+
+
 def test_ctrl_c_records_the_run_and_stops_the_loop(tmp_path):
     up = tmp_path / "up"
-    script = 'echo tps=5; touch "$1"; sleep 20'
-    terminal = Terminal(["bash", "-c", LOOP, "bash", *BENCHTAB, "run", "sh", "-c", script, "sh", up])
+    terminal = Terminal(["bash", "-c", LOOP, "bash", *BENCHTAB, "run", PY, "-c", WAITING, up])
     wait_for(up)
     os.write(terminal.fd, b"\x03")
     shown, _ = terminal.finish()

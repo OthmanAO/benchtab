@@ -29,6 +29,7 @@ from collections import Counter
 from pathlib import Path
 
 from .capture import CaptureError, Facts, Outcome, exit_like, gather, hold_signals, join_parent, launch
+from .config import read_settings
 from .extract import compile_pattern, extract
 from .parse import format_numbers, importance, label_params, normalize_name, parse_argv, scrub_text, split_unit, to_display
 from .store import Run, Store, StoreError, find_store, short_id
@@ -159,7 +160,8 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
         store.add_redactions(args.redact)
     line = parse_argv(command, args.bool_flag, args.program, store.load_settings().get("redact", []))
     run = Run(program=line.program, command=command)
-    run.params = {**({} if args.no_parse_args else line.params), **labels}
+    settings = read_settings([] if args.no_parse_args else command[line.start :], line.path)
+    run.params = {**({} if args.no_parse_args else line.params), **settings.params, **labels}
 
     facts = gather(
         Path.cwd(), line.path, store=store.path, repos=args.repo, env_names=args.env, build_info=args.build_info
@@ -168,6 +170,9 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
     warnings = list(dict.fromkeys(filter(None, [warning, *facts.warnings])))
     if not warnings and "branch" not in facts.code:
         warnings = ["not in a git repository, so the code version is not recorded"]
+    warnings += settings.warnings
+    if settings.incomplete:
+        facts.incomplete.append("config_truncated")
     warnings = [f"warning: {text}" for text in warnings]
     for text in warnings:
         say(text, args.messages)
@@ -180,6 +185,11 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
         environ = {**os.environ, "PATH": watch_path} if watch_path else os.environ
         outcome = launch(command, run.id, use_pty=args.pty, environ=environ)
         run.kind = "group" if outcome.nested or watch_path else "run"
+        for name in settings.drop_changed():
+            if name not in labels:
+                run.params.pop(name, None)
+        if settings.files:
+            run.deps["config"] = settings.files
         for text in _fill(run, facts, outcome, args, patterns):
             say(f"warning: {text}", args.messages)
         try:
@@ -506,7 +516,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--ignore-metric", metavar="NAME", **many, help="leave this metric out")
         command.add_argument("--metric-regex", metavar="NAME=REGEX", **many, help="read a metric with a pattern: 'took=took (\\d+) ms'")
         command.add_argument("--bool-flag", metavar="NAME", **many, help="this flag of the program takes no value")
-        command.add_argument("--no-parse-args", action="store_true", help="don't read parameters from the command line")
+        command.add_argument("--no-parse-args", action="store_true", help="don't read parameters from the command line or config files")
         command.add_argument("--repo", metavar="PATH", **many, help="also record the version of this repository")
         command.add_argument("--env", metavar="NAME", **many, help="also record this environment variable")
         command.add_argument("--build-info", metavar="COMMAND", help="record what this command prints, e.g. compiler flags")

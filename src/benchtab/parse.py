@@ -130,6 +130,7 @@ class CommandLine:
     program: str  # name shown in the table
     path: str  # the program as typed, e.g. ./db_bench
     params: dict[str, str]
+    start: int = 0  # where its own arguments begin in argv
 
 
 def _options(spec: str) -> dict[str, str]:
@@ -343,7 +344,7 @@ def parse_argv(
     switches |= {normalize_name(s) for s in SWITCHES.get(_basename(path), ())}
     own = _Params()
     _read_arguments(argv[at:], switches, own)
-    return CommandLine(program or _basename(path), path, {**launch, **own})
+    return CommandLine(program or _basename(path), path, {**launch, **own}, at)
 
 
 def _read_arguments(args: list[str], switches: set[str], params: _Params) -> None:
@@ -396,13 +397,14 @@ def label_params(environ: Mapping[str, str], overrides: Iterable[str], env_prefi
 # command created the run.
 
 REDACTED = "<redacted>"
+CONFIG_PREFIX = "cfg."  # of parameters read from a config file
 
 # Names are split on - _ . and spaces, and whole segments are compared, so
 # --key_size and --key-pattern are kept while --api-key is not.
 SECRET_SEGMENTS = {"auth", "authenticate", "credential", "credentials", "secret", "token"}
 SECRET_KEY_PREFIXES = {"access", "api", "auth", "encryption", "private", "secret"}  # <prefix>_key
 SECRET_SUBSTRINGS = ("password", "passwd", "passphrase", "apikey")  # catches PGPASSWORD
-SECRET_NAMES = {"mysql_pwd"}
+SECRET_NAMES = {"mysql_pwd", "requirepass", "masterauth"}
 
 # Short flags that carry a password, by program. They apply after the program appears.
 _MYSQL_FLAGS = frozenset("pP")
@@ -480,10 +482,10 @@ def _scrub_command(command: list[str], extra: frozenset[str]) -> tuple[list[str]
 
 
 def _scrub_named(values: dict[str, str], extra: frozenset[str], short: set[str] = frozenset()) -> dict[str, str]:
-    return {
-        k: REDACTED if k in short or is_secret_name(k, extra) else scrub_text(v, extra)
-        for k, v in values.items()
-    }
+    def secret(name: str) -> bool:  # `cfg.redis.requirepass` is judged by its last part too
+        return name in short or is_secret_name(name, extra) or is_secret_name(name.rpartition(".")[2], extra)
+
+    return {k: REDACTED if secret(k) else scrub_text(v, extra) for k, v in values.items()}
 
 
 def _scrub_strings(value, extra: frozenset[str]):

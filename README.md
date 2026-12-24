@@ -51,6 +51,12 @@ Every call to a benchmark inside the script becomes a run of its own, and the sc
 
 This works for programs the script calls by name. A script gets past `watch` if it calls a program by its path (`./mybench`), uses `sudo`, or changes `PATH`. If nothing was recorded, `watch` says so; put `benchtab run --` in front of the call in the script.
 
+### Settings in config files
+
+If a benchmark reads its settings from a file, as in `fio job.fio`, those settings become columns too: `cfg.iodepth`, `cfg.global.size`. In `--where` and `--cols` you can leave out the front part: `--where iodepth=32`.
+
+This works for `.json`, `.toml`, `.ini`, `.cfg`, `.conf`, `.properties` and `.fio` files named on the command line, and for YCSB workloads after `-P`. YAML needs PyYAML: `uv tool install --with pyyaml benchtab`. Passwords in these files are redacted by their name. `--no-parse-args` turns this off.
+
 ### Bring your spreadsheet
 
 ```bash

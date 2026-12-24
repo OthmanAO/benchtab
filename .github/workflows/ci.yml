@@ -30,6 +30,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
-      - run: uv run --python ${{ matrix.python }} --with pytest --with-editable . pytest -q --durations=5
+      - run: uv run --python ${{ matrix.python }} --with pytest --with pyyaml --with-editable . pytest -q --durations=5
       - name: Build the package, install it and use it once
         run: uv build && tools/check_package.sh dist/*.whl
