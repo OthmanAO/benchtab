@@ -65,6 +65,21 @@ If a benchmark reads its settings from a file, as in `fio job.fio`, those settin
 
 This works for `.json`, `.toml`, `.ini`, `.cfg`, `.conf`, `.properties` and `.fio` files named on the command line, and for YCSB workloads after `-P`. YAML needs PyYAML: `uv tool install --with pyyaml benchtab`. Passwords in these files are redacted by their name. `--no-parse-args` turns this off.
 
+### Which numbers become results
+
+benchtab knows the output of pgbench, sysbench, fio, redis-benchmark, memtier_benchmark, YCSB, db_bench and Google Benchmark. For any other program it reads these, and leaves the rest of the text alone:
+
+```
+throughput: 5120 ops/s, errors: 0
+latency: mean=4.4 median=4.3 p95=5.2
+accuracy: 9/10 = 90%
+{"tps": 5120}
+```
+
+If headings such as `=== insert ===` and `=== lookup ===` stand above results with the same names, each gets its own: `insert_latency_mean`, `lookup_latency_mean`.
+
+In a long log, benchtab leaves out numbers that look like data, not results, and tells you which. Choose results yourself with `--metric NAME`, or with `--metric-regex 'load_time=loaded in ([\d.]+) ms'` for any other text.
+
 ### Results in files
 
 Some benchmarks write their results to a file instead of printing them. When one of these options names the file, benchtab reads it after the run:

@@ -94,15 +94,17 @@ def to_display(value: float, unit: str | None) -> tuple[float, str | None]:
 
 
 _THROUGHPUT = re.compile(r"(^|_)(tps|qps|rps|iops|bw|throughput|bandwidth|per_sec(ond)?)(_|$)")
+_SCORE = re.compile(r"(^|_)(accuracy|score)(_|$)")
 _LATENCY = re.compile(r"(^|_)(c?lat|latency|p\d+)(_|$)")
+_QUALITY = re.compile(r"(^|_)(f1|recall|auc)(_|$)")  # not precision: it is often a setting
 
 
 def importance(name: str, unit: str | None) -> int:
-    """Sorts metrics for display: throughput, latency, then the rest. Tools often print
+    """Sorts metrics for display: throughput and scores, latency, then the rest. Tools often print
     settings and totals first, which would push the result off a narrow screen."""
-    if (to_display(1, unit)[1] or "").endswith("/s") or _THROUGHPUT.search(name):
+    if (to_display(1, unit)[1] or "").endswith("/s") or _THROUGHPUT.search(name) or _SCORE.search(name):
         return 0
-    return 1 if _LATENCY.search(name) else 2
+    return 1 if _LATENCY.search(name) or _QUALITY.search(name) else 2
 
 
 def format_numbers(values: list[float]) -> list[str]:

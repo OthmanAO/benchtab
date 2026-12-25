@@ -3,7 +3,7 @@ import shlex
 
 import pytest
 
-from benchtab.parse import REDACTED, label_params, normalize_name, parse_argv, split_unit, to_display
+from benchtab.parse import REDACTED, importance, label_params, normalize_name, parse_argv, split_unit, to_display
 
 T = "true"
 
@@ -207,3 +207,10 @@ def test_display_units_are_stable():
     for unit in ("s", "KiB", "MiB/s", "Kops/s", "ns/op", "kIOPS", "%"):
         once = to_display(7, unit)
         assert to_display(*once) == once
+
+
+def test_what_matters_most_comes_first():
+    names = ["knn_f1_mean", "seed", "knn_accuracy", "precision", "tps", "accuracy_score", "latency_avg", "underscore"]
+    assert sorted(names, key=lambda n: importance(n, None)) == [
+        "knn_accuracy", "tps", "accuracy_score", "knn_f1_mean", "latency_avg", "seed", "precision", "underscore"
+    ]  # fmt: skip

@@ -229,3 +229,9 @@ def test_two_runs_that_write_the_same_file(bt, fio):
     for size in ("4k", "8k"):
         bt("run", "--", "fio", "--output=o.json", f"--bs={size}")
     assert all(run.metrics for run in runs()) and len(runs()) == 2
+
+
+def test_data_in_a_log_gives_one_warning(bt, program):
+    program("agent", """printf 'log\\n{\\n "a": 1\\n}\\n{\\n "b": 1\\n}\\n{\\n "c": 1\\n}\\n'""")
+    err = bt("run", "--", "agent")[2]
+    assert err.count("warning") == 1 and "left out a, b, c: " in err and runs()[0].metrics == {}
