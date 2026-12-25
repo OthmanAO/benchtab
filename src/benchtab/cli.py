@@ -35,6 +35,7 @@ from .config import read_settings
 from .extract import Pattern, compile_pattern, extract
 from .parse import format_numbers, importance, label_params, normalize_name, parse_argv, scrub_text, split_unit, to_display
 from .project import Project, ProjectError, find_project, read_project
+from .results import ResultFiles, find_results
 from .store import Run, Store, StoreError, find_store, short_id
 from .watch import KNOWN, WatchError, find_programs, stand_ins, without_stand_ins
 
@@ -231,6 +232,7 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
     run = Run(program=line.program, command=command)
     settings = read_settings([] if args.no_parse_args else command[line.start :], line.path, project.config_flags)
     run.params = {**({} if args.no_parse_args else line.params), **settings.params, **labels}
+    results = find_results(command[line.start :], line.path)
 
     facts = gather(
         Path.cwd(), line.path, store=store.path, repos=args.repo, env_names=args.env, build_info=args.build_info
@@ -263,7 +265,7 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
                 run.params.pop(name, None)
         if settings.files:
             run.deps["config"] = settings.files
-        for text in _fill(run, facts, outcome, args, patterns):
+        for text in _fill(run, facts, outcome, args, patterns, results):
             say(f"warning: {text}", args.messages)
         try:
             store.save(run, blobs={**facts.blobs, **outcome.blobs}, env=facts.env)
@@ -293,7 +295,9 @@ def _redactions(store: Store, names: list[str]) -> list[str]:
     return known
 
 
-def _fill(run: Run, facts: Facts, outcome: Outcome, args: argparse.Namespace, patterns: list) -> list[str]:
+def _fill(
+    run: Run, facts: Facts, outcome: Outcome, args: argparse.Namespace, patterns: list, results: ResultFiles
+) -> list[str]:
     """Copy the outcome into the run, with its metrics. Returns the warnings."""
     run.status, run.exit_code, run.wall_seconds = outcome.status, outcome.exit_code, outcome.wall_seconds
     run.capture = outcome.capture
@@ -304,12 +308,18 @@ def _fill(run: Run, facts: Facts, outcome: Outcome, args: argparse.Namespace, pa
     if outcome.wall_seconds is None:
         return warnings  # it never started
     try:
-        found = extract(outcome.stdout, outcome.stderr, run.params, args.metric, args.ignore_metric, patterns)
+        results.read(run.status == "completed")
+        warnings += results.warnings
+        found = extract(outcome.stdout, outcome.stderr, run.params, args.metric, args.ignore_metric, patterns, results.texts)
     except Exception as exc:  # a mistake in our own code must not cost the user a long run
         return [*warnings, f"the metrics could not be read ({type(exc).__name__}: {exc}); the output is stored"]
     run.metrics = found.metrics
     warnings += found.warnings
-    if not run.metrics and run.status == "completed":
+    if results.texts:
+        run.deps["results"] = {
+            file: {"sha256": results.hashes[file], "metrics": names} for file, names in found.sources.items()
+        }
+    if not run.metrics and run.status == "completed" and not (results.texts or results.warnings):
         warnings.append("no metrics found in the output; name one with --metric-regex 'NAME=took (\\d+) ms'")
     return warnings
 
@@ -327,6 +337,9 @@ def _saved(run: Run) -> str:
         parts.append(f"{name}={format_numbers([value])[0]}{f' {unit}' if unit else ''}{repeated}")
     if len(run.metrics) > 4:
         parts.append(f"+{len(run.metrics) - 4} more")
+    for file, about in run.deps.get("results", {}).items():
+        if about["metrics"]:
+            parts.append(f"({len(about['metrics'])} from {file})")
     return "  ".join([text, *parts])
 
 

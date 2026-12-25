@@ -6,12 +6,15 @@
                             -> otherwise `name: number unit` lines
                             -> --metric-regex                  always wins
 
+    A result file the program wrote is read the same way, and wins over what was printed.
+
 Tools are recognized by what they print, not by program name, so a script that calls
 pgbench works too. Known tools share one vocabulary (`tps`, `ops_per_sec`, `latency_avg`,
 `latency_p99`), with the operation or job in front when there are several.
 Values and units are kept as printed.
 """
 
+import csv
 import json
 import math
 import re
@@ -35,6 +38,7 @@ _SUFFIX = {"": 1, "n": 1e-9, "u": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9,
 class Extraction:
     metrics: dict[str, Metric]
     warnings: list[str] = field(default_factory=list)
+    sources: dict[str, list[str]] = field(default_factory=dict)  # result file -> the metrics from it
 
 
 class _Found(dict):
@@ -68,8 +72,10 @@ def extract(
     only: Iterable[str] = (),
     ignore: Iterable[str] = (),
     patterns: Iterable[Pattern] = (),
+    files: Mapping[str, str] | None = None,
 ) -> Extraction:
-    """Find the metrics in a finished run's output. stdout wins over stderr.
+    """Find the metrics in a finished run's output. stdout wins over stderr, and the text of
+    result `files` over both, because tools print rounded numbers.
 
     `only` and `ignore` are names from --metric and --ignore-metric. `patterns` come from
     `compile_pattern` and are never filtered, since the user asked for them by name.
@@ -81,6 +87,15 @@ def extract(
         _read_stream(lines, stream)
         found.update(stream)
         found.warnings += stream.warnings
+    origin = {}
+    for file, text in (files or {}).items():
+        stream = _Found()
+        _read_file(text, stream)
+        if not stream and not stream.warnings:
+            found.warnings.append(f"no results found in {file}")
+        found.update(stream)
+        found.warnings += [f"{file}: {warning}" for warning in stream.warnings]
+        origin |= dict.fromkeys(stream, file)
 
     metrics = _drop_echoes(found, params or {})
     only, ignore = {normalize_name(n) for n in only}, {normalize_name(n) for n in ignore}
@@ -89,6 +104,8 @@ def extract(
     if len(metrics) > MAX_METRICS:
         warnings.append(f"found {len(metrics)} metrics, kept the first {MAX_METRICS}; use --metric NAME to choose")
         metrics = dict(list(metrics.items())[:MAX_METRICS])
+    sources = {file: [k for k in metrics if origin.get(k.removesuffix(".out")) == file] for file in files or {}}
+    streams = [_clean_lines(text) for text in (files or {}).values()] + streams if patterns else streams
     for name, regex, source, required in patterns:
         matches = [m for lines in streams for m in regex.finditer("\n".join(lines))]
         if not matches:
@@ -99,7 +116,7 @@ def extract(
             metrics[name] = Metric(float(matches[-1][1].replace(",", "")), count=len(matches))
         except (ValueError, AttributeError):
             warnings.append(f"{source} {name}: {matches[-1][1]!r} is not a number")
-    return Extraction(metrics, warnings)
+    return Extraction(metrics, warnings, sources)
 
 
 def compile_pattern(spec: str) -> Pattern:
@@ -122,6 +139,20 @@ def make_pattern(name: str, regex: str, source: str, required: bool = True) -> P
     return Pattern(normalize_name(name), pattern, source, required)
 
 
+def _read_file(text: str, found: _Found) -> None:
+    """Read a result file: one or more JSON values, or else text like printed output."""
+    docs, at, decoder = [], 0, json.JSONDecoder()
+    try:
+        while (at := re.compile(r"\s*").match(text, at).end()) < len(text):
+            doc, at = decoder.raw_decode(text, at)
+            docs += doc if isinstance(doc, list) else [doc]
+    except (ValueError, RecursionError):
+        return _read_stream(_clean_lines(text), found)
+    for doc in docs:
+        if isinstance(doc, dict):
+            read_json(doc, found)
+
+
 def _clean_lines(text: str) -> list[str]:
     """Remove colors, and keep only the final state of lines redrawn with \\r."""
     return [line.rstrip("\r").rsplit("\r", 1)[-1] for line in _ANSI.sub("", text).split("\n")]
@@ -134,7 +165,7 @@ def _read_stream(lines: list[str], found: _Found) -> None:
     before = len(found)
     tools = _Found()
     for reader in (_read_pgbench, _read_sysbench, _read_redis, _read_memtier, _read_ycsb, _read_db_bench, _read_fio,
-                   _read_google_benchmark):  # fmt: skip
+                   _read_google_benchmark, _read_google_csv):  # fmt: skip
         reader(lines, tools)
     found.update(tools)
     found.warnings += tools.warnings
@@ -245,6 +276,8 @@ def read_json(doc: dict, found: _Found) -> None:
             _put_google_benchmarks(list(_google_json_rows(doc, found)), found)
         elif "run information" in doc and "configuration" in doc:
             _read_memtier_json(doc, found)
+        elif doc.keys() == {"metric", "measurement", "value"}:
+            _read_ycsb_line(f"[{doc['metric']}], {doc['measurement']}, {doc['value']}", found)
         else:
             for name, value in doc.items():
                 if isinstance(value, (int, float)):
@@ -477,23 +510,27 @@ def _read_ycsb(lines: list[str], found: _Found) -> None:
     if not any(line.startswith("[OVERALL],") for line in lines):
         return
     for line in lines:
-        m = re.fullmatch(rf"\[([\w-]+)\],\s*([^,]+?)\s*,\s*({_NUM})\s*", line)
-        if not m or m[1] == "CLEANUP" or m[1].startswith("TOTAL_GC"):
-            continue
-        prefix = "" if m[1] == "OVERALL" else f"{_operation(m[1])}_"
-        name, unit = re.fullmatch(r"(.*?)(?:\((.+)\))?", m[2]).groups()
-        if name == "Throughput":
-            found.put(f"{prefix}ops_per_sec", m[3], "ops/s")
-        elif name == "RunTime":
-            found.put("runtime", m[3], unit)
-        elif name == "Operations":
-            found.put(f"{prefix}operations", m[3])
-        elif stat := re.fullmatch(r"(Average|Min|Max)Latency", name):
-            found.put(f"{prefix}latency_{stat[1].lower().replace('average', 'avg')}", m[3], unit)
-        elif stat := re.fullmatch(r"([\d.]+)(?:th)?PercentileLatency", name):
-            found.put(f"{prefix}latency_{_percentile(stat[1])}", m[3], unit)
-        elif name.startswith("Return=") and name != "Return=OK":
-            found.put(f"{prefix}{normalize_name(name.replace('=', '_'))}", m[3])
+        _read_ycsb_line(line, found)
+
+
+def _read_ycsb_line(line: str, found: _Found) -> None:
+    m = re.fullmatch(rf"\[([\w-]+)\],\s*([^,]+?)\s*,\s*({_NUM})\s*", line)
+    if not m or m[1] == "CLEANUP" or m[1].startswith("TOTAL_GC"):
+        return
+    prefix = "" if m[1] == "OVERALL" else f"{_operation(m[1])}_"
+    name, unit = re.fullmatch(r"(.*?)(?:\((.+)\))?", m[2]).groups()
+    if name == "Throughput":
+        found.put(f"{prefix}ops_per_sec", m[3], "ops/s")
+    elif name == "RunTime":
+        found.put("runtime", m[3], unit)
+    elif name == "Operations":
+        found.put(f"{prefix}operations", m[3])
+    elif stat := re.fullmatch(r"(Average|Min|Max)Latency", name):
+        found.put(f"{prefix}latency_{stat[1].lower().replace('average', 'avg')}", m[3], unit)
+    elif stat := re.fullmatch(r"([\d.]+)(?:th)?PercentileLatency", name):
+        found.put(f"{prefix}latency_{_percentile(stat[1])}", m[3], unit)
+    elif name.startswith("Return=") and name != "Return=OK":
+        found.put(f"{prefix}{normalize_name(name.replace('=', '_'))}", m[3])
 
 
 def _read_db_bench(lines: list[str], found: _Found) -> None:
@@ -636,6 +673,24 @@ def _read_google_benchmark(lines: list[str], found: _Found) -> None:
                     stats[normalize_name(key)] = (number, f"{normalize_name(key)}/s" if rate else None)
             rows.append((base if aggregate else m[1], aggregate, stats))
     _put_google_benchmarks(rows, found)
+
+
+def _read_google_csv(lines: list[str], found: _Found) -> None:
+    start = next((i for i, line in enumerate(lines) if line.startswith("name,iterations,real_time,cpu_time,")), None)
+    if start is None:
+        return
+    benchmarks = []
+    for row in csv.DictReader(lines[start:]):
+        if row["time_unit"] not in ("ns", "us", "ms", "s") and row.get("error_occurred") != "true":
+            break  # the table has ended
+        b = {key: value for key, value in row.items() if key and value}
+        for key in b.keys() - {"name", "time_unit", "label", "error_occurred", "error_message"}:
+            b[key] = float(b[key])
+        base, _, suffix = b["name"].rpartition("_")
+        if suffix in _AGGREGATES:
+            b |= {"aggregate_name": suffix, "run_name": base}
+        benchmarks.append(b)
+    _put_google_benchmarks(list(_google_json_rows({"benchmarks": benchmarks}, found)), found)
 
 
 def _put_google_benchmarks(rows: list[tuple[str, str | None, dict]], found: _Found) -> None:

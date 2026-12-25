@@ -65,6 +65,17 @@ If a benchmark reads its settings from a file, as in `fio job.fio`, those settin
 
 This works for `.json`, `.toml`, `.ini`, `.cfg`, `.conf`, `.properties` and `.fio` files named on the command line, and for YCSB workloads after `-P`. YAML needs PyYAML: `uv tool install --with pyyaml benchtab`. Passwords in these files are redacted by their name. `--no-parse-args` turns this off.
 
+### Results in files
+
+Some benchmarks write their results to a file instead of printing them. When one of these options names the file, benchtab reads it after the run:
+
+- fio: `--output`, in JSON or the normal format, but not `terse`
+- memtier_benchmark: `--json-out-file`
+- Google Benchmark: `--benchmark_out`, in JSON or CSV
+- YCSB: `-p exportfile=`
+
+The line after the run says how many numbers came from the file. If the file is missing, or is left over from an earlier run, you get a warning and the run is still saved. For any other benchmark, print the results: `benchtab run -- sh -c './bench --out r.json && cat r.json'`.
+
 ### Defaults for a project
 
 Put options you would otherwise repeat in a file called `.benchtab.toml`, in the main folder of your project. Every part is optional:

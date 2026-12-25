@@ -54,7 +54,7 @@ class Settings:
         its settings. Returns the parameters to remove."""
         dropped = []
         for name, before in self._stats.items():
-            if _stat(name) not in (before, None):  # None: it was a temporary file
+            if file_state(name) not in (before, None):  # None: it was a temporary file
                 dropped += self._names.pop(name, [])
                 self.files.pop(name, None)
         return dropped
@@ -72,7 +72,7 @@ def read_settings(args: list[str], program: str, config_flags: Iterable[str] = (
             found.incomplete = True
             break
         try:
-            before = _stat(name)
+            before = file_state(name)
             data = Path(name).read_bytes()
         except OSError:
             continue  # the program will complain itself, if it needs the file
@@ -113,7 +113,8 @@ def read_settings(args: list[str], program: str, config_flags: Iterable[str] = (
     return found
 
 
-def _stat(name: str) -> tuple | None:
+def file_state(name: str) -> tuple | None:
+    """Changes whenever the file is written. None if there is no such file."""
     try:
         info = os.stat(name)
     except OSError:
