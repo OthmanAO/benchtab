@@ -222,9 +222,10 @@ def test_a_warning_about_the_script_is_not_repeated_for_its_calls(bt, repo, prog
     assert err.count("not in a git repository") == 1 and "times)" not in err
 
 
-def test_a_call_by_path_is_reported(bt, program):
+def test_a_script_that_gets_past_us_is_reported(bt, program):
+    """Not visible in its text; test_shell.py has the calls that are."""
     real = program()
-    code, out, err = bt("watch", "--record", "mybench", sweep(f"'{real}'; exit 3"))
+    code, out, err = bt("watch", "--record", "mybench", sweep(f"eval \"'{real}'\"; exit 3"))
     assert (code, out) == (3, "tps=100\n")
     assert "warning: no call to mybench was recorded" in err and "./mybench" in err and "recorded 0" not in err
     assert [(r.kind, r.exit_code) for r in runs()] == [("group", 3)]

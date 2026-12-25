@@ -49,7 +49,15 @@ benchtab watch --record mybench -- ./sweep.sh
 
 Every call to a benchmark inside the script becomes a run of its own, and the script's output stays the same. Without `--record`, benchtab looks for the tools it knows: db_bench, fio, memtier_benchmark, pgbench, redis-benchmark, sysbench and YCSB. The options of `run`, such as `--param` and `--metric-regex`, apply to every call.
 
-This works for programs the script calls by name. A script gets past `watch` if it calls a program by its path (`./mybench`), uses `sudo`, or changes `PATH`. If nothing was recorded, `watch` says so; put `benchtab run --` in front of the call in the script.
+This works for programs the script calls by name. If it calls one by its path (`./mybench` or `$BENCH`), `watch` names the line, and this changes the script for you:
+
+```bash
+benchtab watch --fix --record mybench -- ./sweep.sh
+```
+
+It shows each changed line, asks first, keeps the original as `sweep.sh.orig`, and doesn't run the script. Afterwards those calls are recorded however you start the script. For them, put options in `.benchtab.toml`, because those of `watch` don't reach them. `--fix` reads that one shell script, not others it starts.
+
+A script also gets past `watch` if it uses `sudo` or changes `PATH`. Put `benchtab run --` in front of such a call yourself.
 
 ### Settings in config files
 

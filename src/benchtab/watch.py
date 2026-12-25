@@ -41,8 +41,8 @@ def find_programs(names: Iterable[str], path: str) -> dict[str, str]:
     for name in names:
         if "/" in name:
             raise WatchError(
-                f"--record takes a name, not a path. A script that calls {name} by its path has to be "
-                f"changed: put `{NAME} run --` in front of that call"
+                f"--record takes a name, not a path: --record {os.path.basename(name)}. If the script calls it by "
+                f"its path, `{NAME} watch --fix` can change the script"
             )
     found = {name: shutil.which(name, path=path) for name in names or KNOWN}
     if missing := [name for name in names if not found[name]]:

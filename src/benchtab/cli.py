@@ -22,19 +22,21 @@ import contextlib
 import datetime
 import os
 import re
+import shlex
 import shutil
 import signal
 import time
 from collections import Counter
 from pathlib import Path
 
+from . import shell
 from .capture import CaptureError, Facts, Outcome, exit_like, gather, hold_signals, join_parent, launch
 from .config import read_settings
 from .extract import Pattern, compile_pattern, extract
 from .parse import format_numbers, importance, label_params, normalize_name, parse_argv, scrub_text, split_unit, to_display
 from .project import Project, ProjectError, find_project, read_project
 from .store import Run, Store, StoreError, find_store, short_id
-from .watch import WatchError, find_programs, stand_ins, without_stand_ins
+from .watch import KNOWN, WatchError, find_programs, stand_ins, without_stand_ins
 
 
 class Problem(Exception):
@@ -99,10 +101,25 @@ def _watch(args: argparse.Namespace) -> None:
     names = _names(args.record)
     path = os.environ["PATH"] = without_stand_ins(os.environ.get("PATH", os.defpath))
     project = _project(args)
+    script = shell.find_script(command)
+    by_path = shell.find_calls(script.text, names or {*KNOWN, *project.record}) if script else []
+    if args.fix:
+        return _fix(script, by_path, names or [*KNOWN, *project.record], command)
     usual = [] if names else [name for name in project.record if shutil.which(name, path=path)]
-    if project.record and not names and not usual:
+    wanted = names or usual
+    if by_path:
+        for call in by_path[:5]:
+            say(f"warning: {script.path} line {call.line} calls {call.program} by its path, so this call is not recorded")
+        more = f" ({len(by_path) - 5} more like these)" if len(by_path) > 5 else ""
+        fixing = shlex.join([NAME, "watch", "--fix", *(f"--record={name}" for name in names), "--", *command])
+        say(f"to change the script{more}: {fixing}")
+        only = {call.program for call in by_path if not shutil.which(call.program, path=path)}
+        wanted = [name for name in wanted if name not in only]
+        if not any(shutil.which(name, path=path) for name in wanted or ([] if names else KNOWN)):
+            raise Problem("nothing else in it can be recorded, so it was not started")
+    elif project.record and not wanted:
         raise Problem(f"none of the programs to record in {_shown(project)} is on your PATH: {', '.join(project.record)}")
-    programs = find_programs(names or usual, path)
+    programs = find_programs(wanted, path)
     store, _ = _open_store(args)
     store.check_writable()
     if not names and not args.quiet:
@@ -125,7 +142,8 @@ def _watch(args: argparse.Namespace) -> None:
             calls.append(store.load(run_id))
     calls = [call for call in calls if call.kind == "run"]
     counts = Counter(call.program for call in calls)
-    if missed := [name for name in names or programs if not counts[name]] if names or not calls else []:
+    missed = [name for name in names or programs if not counts[name]] if names or not (calls or by_path) else []
+    if missed := [name for name in missed if name not in {call.program for call in by_path or ()}]:
         say(
             f"warning: no call to {' or '.join(missed)} was recorded. A script gets past {NAME} if it calls a program by "
             f"its path (./{missed[0]}), through sudo, or changes PATH; put `{NAME} run --` in front of such a call"
@@ -135,6 +153,45 @@ def _watch(args: argparse.Namespace) -> None:
         parts = ", ".join(f"{count} {program}" for program, count in counts.items())
         say(f"recorded {_count(len(calls))}: {parts}{f' ({failed} not completed)' if failed else ''}; see {NAME} ls")
     exit_like(outcome)
+
+
+def _fix(script: shell.Script | None, calls: list[shell.Call] | None, names: list[str], command: list[str]) -> None:
+    """Show how the script would change, and change it after a yes. Doesn't run it."""
+    if script is None or calls is None:
+        why = "is not a shell script" if script is None else "could not be understood"
+        raise Problem(f"{script.path if script else command[0]} {why}, so put `{NAME} run --` in front of its benchmarks yourself")
+    if not calls:
+        say(f"{script.path} calls none of these by path: {', '.join(names)}. Look for another with --record NAME")
+        return
+    if not shutil.which(NAME):
+        raise Problem(f"{NAME} itself is not on your PATH, so the script could not call it")
+    new = shell.fix(script.text, calls)
+    if not shell.check(script, new):
+        raise Problem(f"{script.path} was not changed: {script.shell} would not accept the result")
+    print(f"{script.path}:")
+    for number, before, after in shell.changed_lines(script.text, new):
+        print(f"{number:5} - {before}\n{number:5} + {after}")
+    path, kept = Path(script.path), Path(f"{script.path}.orig")
+    if kept.exists() and kept.read_bytes() != script.data:
+        raise Problem(f"{kept} already exists; move it away, because the original is kept under that name")
+    if not sys.stdin.isatty():
+        raise Problem("nothing was changed: this needs your answer, so run it in a terminal")
+    if not _confirmed(f"change {script.path} like this, and keep the original as {kept}?"):
+        say("nothing was changed")
+        return
+    try:
+        if path.read_bytes() != script.data:
+            raise Problem(f"{path} was changed by something else in the meantime, so it was left alone")
+        shutil.copy2(path, kept)
+        path.write_bytes(new.encode(errors="surrogateescape"))  # in place: keeps its owner, mode and links
+    except OSError as exc:
+        raise Problem(f"{exc.filename or path} could not be written: {exc.strerror}") from exc
+    say(f"changed {path}. Run it as usual: these calls are now recorded without `{NAME} watch` too")
+
+
+def _confirmed(question: str) -> bool:
+    print(f"{NAME}: {question} [y/N] ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
 def _options_for_calls(args: argparse.Namespace) -> list[str]:
@@ -196,7 +253,9 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
 
     run.parent = join_parent(run.id)
     with hold_signals() as held:
-        environ = {**os.environ, "PATH": watch_path} if watch_path else os.environ
+        environ = os.environ
+        if watch_path:  # with the store, for a `benchtab run` in the script itself
+            environ = {**os.environ, "PATH": watch_path, ENV_PREFIX + "DIR": str(store.path.absolute())}
         outcome = launch(command, run.id, use_pty=args.pty, environ=environ)
         run.kind = "group" if outcome.nested or watch_path else "run"
         for name in settings.drop_changed():
@@ -509,8 +568,7 @@ def _delete(sizes: dict[str, int], what: str, delete, sure: bool) -> None:
     if not sure:
         if not sys.stdin.isatty():
             raise Problem(f"{question} Add --yes to confirm")
-        print(f"{NAME}: {question} [y/N] ", end="", file=sys.stderr, flush=True)
-        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+        if not _confirmed(question):
             say("nothing was deleted")
             return
     delete(sizes)
@@ -567,6 +625,7 @@ def _parser() -> argparse.ArgumentParser:
         usage=f"{NAME} watch [--record NAME] [options] [--] COMMAND [ARG ...]",
     )  # fmt: skip
     watch.add_argument("--record", metavar="NAME", **many, help="record calls to this program (repeatable; default: known benchmarks)")
+    watch.add_argument("--fix", action="store_true", help="change the script, after asking, so that benchmarks it calls by path are recorded")
     watch.set_defaults(messages=None, program=None, settings=None)
     for command in (run, watch):  # `watch` hands them to the runs it records
         command.add_argument("--param", metavar="NAME=VALUE", **many, help="record a parameter, or replace one")
