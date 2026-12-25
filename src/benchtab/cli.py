@@ -66,7 +66,10 @@ def main(argv: list[str] | None = None) -> int:
 def say(text: str, file: str | None = None) -> None:
     """Print a line for the user, or leave it in `file` for `watch` to print."""
     if not file:
-        print(f"{NAME}: {text}", file=sys.stderr, flush=True)
+        try:
+            print(f"{NAME}: {text}", file=sys.stderr, flush=True)
+        except OSError:  # the terminal or pipe is gone, which must not cost the user a run
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
         return
     with contextlib.suppress(OSError), open(file, "a", errors="backslashreplace") as messages:
         messages.write(" ".join(text.splitlines()) + "\n")  # one write, so parallel runs don't mix

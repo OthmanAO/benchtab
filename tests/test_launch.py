@@ -300,6 +300,23 @@ class Terminal:
 
 
 @pytest.mark.parametrize("mode", ["pipe", "pty"])
+def test_closing_the_terminal_ends_the_program_and_keeps_the_run(tmp_path, mode):
+    """As with `ssh -t host benchtab run ...`, where no shell is in between."""
+    report, log = tmp_path / "report", tmp_path / "log"
+    terminal = Terminal([*DRIVER, report, mode, *python(COUNTER), log])
+    wait_for(log, "ready")
+    os.close(terminal.fd)
+    deadline = time.monotonic() + 10
+    while not os.waitpid(terminal.pid, os.WNOHANG)[0]:
+        if time.monotonic() > deadline:
+            os.killpg(terminal.pid, signal.SIGKILL)
+            raise AssertionError("still running")
+        time.sleep(0.05)
+    assert "got 1\n" in log.read_text()
+    assert reports(report)[0]["status"] == "interrupted"
+
+
+@pytest.mark.parametrize("mode", ["pipe", "pty"])
 def test_one_ctrl_c_reaches_the_program_once(tmp_path, mode):
     report, log = tmp_path / "report", tmp_path / "log"
     terminal = Terminal([*DRIVER, report, mode, *python(COUNTER), log])

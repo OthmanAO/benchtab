@@ -675,8 +675,10 @@ class _Relay:
     def _handle(self, number: int, _frame) -> None:
         self.received.append(number)
         # Ctrl-C reaches every process in the foreground group, so the program already has
-        # it. A second copy would make many programs skip their clean shutdown.
-        if self.child and (number == signal.SIGTERM or not _in_foreground()):
+        # it. A second copy would make many programs skip their clean shutdown. SIGHUP is not
+        # like that: when a terminal closes, only its first program is told, and on macOS
+        # opening /dev/tty would then wait forever.
+        if self.child and (number in (signal.SIGTERM, signal.SIGHUP) or not _in_foreground()):
             self.child.send_signal(number)
 
 

@@ -259,6 +259,14 @@ def test_a_benchmark_finishes_when_nobody_reads_it():
 LOOP = 'for i in 1 2 3; do "$@"; done'
 
 
+def test_a_run_is_saved_when_nobody_can_read_our_messages():
+    ours, its = os.pipe()
+    os.close(ours)
+    done = subprocess.run([*BENCHTAB, "run", *bench("hello", code=3)], stdout=subprocess.PIPE, stderr=its)
+    os.close(its)
+    assert (done.returncode, done.stdout) == (3, b"hello\n") and len(runs()) == 1
+
+
 # Prints a result, creates a file and waits. Not a shell script with `sleep`: a shell can miss
 # a Ctrl-C in the instant it starts a command, with or without benchtab.
 WAITING = """if True:
