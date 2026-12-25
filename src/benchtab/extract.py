@@ -3,7 +3,8 @@
     raw text -> clean lines -> launcher reports (time, perf)   take their own lines
                             -> JSON documents                  take their own lines
                             -> known tools (pgbench, fio, ...) claim the rest if they match
-                            -> otherwise `name: number unit` lines
+                            -> otherwise `name: number unit` lines, by section if
+                               `=== name ===` headings repeat the same names
                             -> --metric-regex                  always wins
 
     A result file the program wrote is read the same way, and wins over what was printed.
@@ -26,6 +27,8 @@ from .parse import CONFIG_PREFIX, REDACTED, is_known_unit, is_secret_name, norma
 from .store import Metric
 
 MAX_METRICS = 500  # more than this is a log, not a result
+MAX_REPEATS = 20  # an indented line that comes back more often is about one item, not about the run
+MAX_SECTIONS = 30
 MAX_LINE = 2000  # no tool prints a longer result line, except JSON
 
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
@@ -47,6 +50,12 @@ class _Found(dict):
     def __init__(self):
         super().__init__()
         self.warnings: list[str] = []
+        self.doubtful: dict[str, Metric] = {}  # data in a log rather than results: only used if asked for
+
+    def merge(self, other: "_Found") -> None:
+        self.update(other)
+        self.warnings += other.warnings
+        self.doubtful |= other.doubtful
 
     def put(self, name: str, value, unit: str | None = None) -> None:
         if isinstance(value, bool) or value is None:
@@ -85,22 +94,30 @@ def extract(
     for lines in streams:
         stream = _Found()
         _read_stream(lines, stream)
-        found.update(stream)
-        found.warnings += stream.warnings
+        found.merge(stream)
     origin = {}
     for file, text in (files or {}).items():
         stream = _Found()
         _read_file(text, stream)
         if not stream and not stream.warnings:
             found.warnings.append(f"no results found in {file}")
-        found.update(stream)
-        found.warnings += [f"{file}: {warning}" for warning in stream.warnings]
+        stream.warnings = [f"{file}: {warning}" for warning in stream.warnings]
+        found.merge(stream)
         origin |= dict.fromkeys(stream, file)
 
-    metrics = _drop_echoes(found, params or {})
     only, ignore = {normalize_name(n) for n in only}, {normalize_name(n) for n in ignore}
+    doubtful = {name: metric for name, metric in found.doubtful.items() if name not in found}
+    found.update({name: metric for name, metric in doubtful.items() if name in only})
+    metrics = _drop_echoes(found, params or {})
     metrics = {k: m for k, m in metrics.items() if k not in ignore and (not only or k in only)}
     warnings = found.warnings + _suspect_percentiles(metrics)
+    left_out = [name for name in doubtful if name not in ignore]
+    if left_out and not only and not patterns:  # else the user has already chosen
+        more = f" and {len(left_out) - 3} more" if len(left_out) > 3 else ""
+        warnings.append(
+            f"left out {', '.join(left_out[:3])}{more}: the output is a log, and they look like data in it, not results; "
+            "choose results with --metric NAME or --metric-regex"
+        )
     if len(metrics) > MAX_METRICS:
         warnings.append(f"found {len(metrics)} metrics, kept the first {MAX_METRICS}; use --metric NAME to choose")
         metrics = dict(list(metrics.items())[:MAX_METRICS])
@@ -167,11 +184,9 @@ def _read_stream(lines: list[str], found: _Found) -> None:
     for reader in (_read_pgbench, _read_sysbench, _read_redis, _read_memtier, _read_ycsb, _read_db_bench, _read_fio,
                    _read_google_benchmark, _read_google_csv):  # fmt: skip
         reader(lines, tools)
-    found.update(tools)
-    found.warnings += tools.warnings
+    found.merge(tools)
     if len(found) == before:
-        for line in lines:
-            _read_pairs(line, found)
+        _read_sections(lines, found)
 
 
 def _drop_echoes(found: _Found, params: Mapping[str, str]) -> dict[str, Metric]:
@@ -213,14 +228,67 @@ def _suspect_percentiles(metrics: dict[str, Metric]) -> list[str]:
 # --- Any program -------------------------------------------------------------
 
 _WORD = r"(?:[A-Za-z_][\w.\-/%]*|\d+(?:\.\d+)?(?:th|st|nd|rd)\b)"
-_WORDY_KEY = re.compile(rf"({_WORD}(?: +{_WORD}){{0,5}}(?:\s*[(\[][^()\[\]]+[)\]])?)\s*[=:]\s*({_NUM})")
-_PLAIN_KEY = re.compile(rf"([A-Za-z_][\w.\-/]*)\s*[=:]\s*({_NUM})")
+_WORDS = rf"{_WORD}(?: +{_WORD}){{0,5}}(?:\s*[(\[][^()\[\]]+[)\]])?"
+_WORDY_KEY = re.compile(rf"({_WORDS})\s*[=:]\s*(\$?)({_NUM})")
+_PLAIN_KEY = re.compile(rf"([A-Za-z_][\w.\-/]*)\s*[=:]\s*(\$?)({_NUM})")
+_STATS = re.compile(rf"({_WORDS})\s*:\s+([A-Za-z]\w*\s*=.*)")  # latency : mean=4.4  p95=5.2
+_STAT = re.compile(r"mean|avg|average|median|min|max|std|stdev|stddev|p\d+(_\d+)?")
+_SHARE = re.compile(rf"({_WORDS})\s*[=:]\s*{_NUM}\s*/\s*{_NUM}\s*=\s*({_NUM})\s*%")  # accuracy : 9/10 = 90%
 _UNIT = re.compile(r"\s*([^\s,;=:()]+(?: per \w+| items/s)?)(?=[\s,;]|$)")
+
+
+_HEADING = re.compile(r"\s*([=\-#*~])\1+\s*([^\s=\-#*~].*?)\s*\1{2,}\s*")
+_REPETITION = re.compile(r"(iter(ation)?|run|round|trial|rep(eat|etition)?|pass|attempt|step|epoch|sample|batch)_?\d+(_.*)?")
+
+
+def _read_sections(lines: list[str], found: _Found) -> None:
+    """`name: number` lines. If `=== name ===` headings divide them into sections that
+    repeat the same names, the section goes in front: `knn_accuracy`."""
+    sections = [("", _Found())]
+    indented: dict[str, int] = {}
+    for line in lines:
+        if m := _HEADING.fullmatch(line):
+            sections.append((_operation(m[2]), _Found()))
+            continue
+        read = _Found()
+        _read_pairs(line, read)
+        for name, metric in read.items():
+            sections[-1][1].put(name, metric.value, metric.unit)
+            if line[0].isspace():
+                indented[name] = indented.get(name, 0) + 1
+    names = {name for name, section in sections if name and section}
+    seen: dict[str, set[str]] = {}  # metric -> the sections that have it
+    for name, section in sections:
+        for metric in section:
+            seen.setdefault(metric, set()).add(name)
+    divided = any(len(where - {""}) > 1 for where in seen.values()) and len(names) <= MAX_SECTIONS
+    divided = divided and not any(_REPETITION.fullmatch(name) for name in names)
+    last = sections[-1][0]
+    for section, metrics in sections:
+        for name, metric in metrics.items():
+            # Totals printed at the very end stand below the last heading, but are not about it.
+            total = section == last and len(seen[name]) == 1 and re.match(r"(total|overall)(_|$)", name)
+            full = f"{section}_{name}" if divided and section and not total else name
+            count = metric.count + (found[full].count if full in found else 0)
+            found[full] = Metric(metric.value, metric.unit, count)
+    for name, count in indented.items():
+        if count > MAX_REPEATS and name in found and found[name].count == count:
+            found.doubtful[name] = found.pop(name)
 
 
 def _read_pairs(line: str, found: _Found) -> None:
     """Read a line only if all of it is `name: number unit` pairs, so log lines don't match."""
-    line = re.sub(r"(?<=[^\s:=]) \([^()]*\)$", "", line.strip())  # "tps = 12 (excluding setup)"
+    line = re.sub(r"(?<=[^\s:=]) {1,3}\([^()]*\)$", "", line.strip())  # "tps = 12 (excluding setup)"
+    if m := _SHARE.fullmatch(line):
+        return found.put(split_unit(m[1])[0], m[2], "%")
+    if m := _STATS.fullmatch(line):
+        stats = _Found()
+        _read_pairs(m[2], stats)
+        name, unit = split_unit(m[1])
+        if stats and all(_STAT.fullmatch(stat) for stat in stats):
+            for stat, metric in stats.items():
+                found.put(f"{name}_{stat}", metric.value, metric.unit or unit)
+        return
     pairs, at, key = [], 0, _WORDY_KEY
     while at < len(line):
         pair = key.match(line, at)
@@ -228,15 +296,15 @@ def _read_pairs(line: str, found: _Found) -> None:
             return
         at = pair.end()
         unit = _UNIT.match(line, at)
-        if unit and is_known_unit(unit[1]):
+        if unit and is_known_unit(unit[1]) and not pair[2]:
             at = unit.end()
         elif at < len(line) and line[at] not in " \t,;":
             return  # glued to something else: a version, a time, a size like 4k
         else:
             unit = None
-        pairs.append((pair[1], pair[2], unit[1] if unit else None))
+        pairs.append((pair[1], pair[3], pair[2] or (unit[1] if unit else None)))
         gap = re.compile(r"[\s,;]*").match(line, at)
-        key = _WORDY_KEY if re.search("[,;]", gap[0]) else _PLAIN_KEY
+        key = _WORDY_KEY if re.search(r"[,;]|\s{2}", gap[0]) else _PLAIN_KEY
         at = gap.end()
     for name, value, unit in pairs:
         name, name_unit = split_unit(name)
@@ -250,6 +318,7 @@ def _read_json_documents(lines: list[str], found: _Found) -> list[str]:
     """Read JSON objects that start at the left margin, on one line or pretty-printed."""
     text = "\n".join(lines)
     rest, at, failures = [], 0, 0
+    objects: list[tuple[_Found, bool]] = []  # True: from no known tool, and spread over several lines
     for start in (m.start() for m in re.finditer(r"^\{\s*[\"}]", text, re.MULTILINE)):
         if start < at or failures > 100:  # inside the last document, or not JSON at all
             continue
@@ -261,10 +330,40 @@ def _read_json_documents(lines: list[str], found: _Found) -> list[str]:
         line_end = text.find("\n", end)
         line_end = len(text) if line_end < 0 else line_end
         if not text[end:line_end].strip():
-            read_json(doc, found)
+            read = _Found()
+            read_json(doc, read)
+            objects.append((read, "\n" in text[start:end] and not _known_json(doc)))
+            found.warnings += read.warnings
             rest += text[at:start].split("\n")
             at = line_end
-    return rest + text[at:].split("\n")
+    rest += text[at:].split("\n")
+    is_data = _is_data([read for read, printed in objects if read and printed]) and any(map(str.strip, rest))
+    for read, printed in objects:
+        for name, metric in read.items():
+            if is_data and printed:
+                found.doubtful[name] = metric
+            else:
+                found.put(name, metric.value, metric.unit)
+    return rest
+
+
+def _is_data(objects: list[_Found]) -> bool:
+    """A log that shows its settings, requests and answers prints several objects with
+    nothing in common. A benchmark prints one, or the same kind again and again."""
+    kinds: list[set[str]] = []
+    for names in map(set, objects):
+        related = [kind for kind in kinds if kind & names]
+        kinds = [kind for kind in kinds if not kind & names] + [names.union(*related)]
+    return len(objects) > 2 and len(kinds) > 1
+
+
+def _known_json(doc: dict) -> bool:
+    return (
+        "fio version" in doc
+        or ("benchmarks" in doc and "context" in doc)
+        or ("run information" in doc and "configuration" in doc)
+        or doc.keys() == {"metric", "measurement", "value"}
+    )
 
 
 def read_json(doc: dict, found: _Found) -> None:

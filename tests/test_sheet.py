@@ -321,3 +321,8 @@ def test_exported_runs_already_here_or_in_the_trash(tmp_path):
         tmp_path, text, program=None, stored=[RUNS[0].id, kept.id], trashed=[RUNS[1].id], imported=[new.deps["import"]["sha256"]]
     )
     assert again.runs == []
+
+
+def test_scores_are_results(tmp_path):
+    roles, _ = load(tmp_path, "model,k,accuracy_score,turns\na,5,90,3\nb,5,100,3\n")
+    assert roles == {"model": "param", "k": "param", "accuracy_score": "metric", "turns": "metric"}

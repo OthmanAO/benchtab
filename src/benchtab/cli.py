@@ -319,7 +319,7 @@ def _fill(
         run.deps["results"] = {
             file: {"sha256": results.hashes[file], "metrics": names} for file, names in found.sources.items()
         }
-    if not run.metrics and run.status == "completed" and not (results.texts or results.warnings):
+    if not run.metrics and run.status == "completed" and not (results.before or found.warnings):
         warnings.append("no metrics found in the output; name one with --metric-regex 'NAME=took (\\d+) ms'")
     return warnings
 

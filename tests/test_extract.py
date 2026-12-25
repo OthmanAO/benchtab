@@ -302,3 +302,144 @@ def test_large_output_stays_fast(line):
     start = time.perf_counter()
     extract(text)
     assert time.perf_counter() - start < 5
+
+
+# --- Summaries, sections and logs --------------------------------------------
+
+
+def values(text, **options):
+    return {name: metric.value for name, metric in extract(text, **options).metrics.items()}
+
+
+def test_lines_with_statistics():
+    found = extract("latency_s        : mean=4.4  median=4.3  p95=5.2\nSize (MB): min=1 max=2, p99.9=1.5\nWait: avg=3 ms std=1 ms")
+    assert {n: (m.value, m.unit) for n, m in found.metrics.items()} == {
+        "latency_s_mean": (4.4, None), "latency_s_median": (4.3, None), "latency_s_p95": (5.2, None),
+        "size_min": (1, "MB"), "size_max": (2, "MB"), "size_p99_9": (1.5, "MB"),
+        "wait_avg": (3, "ms"), "wait_std": (1, "ms"),
+    }  # fmt: skip
+    assert values("config: mean=1 threads=4") == values("pid: x=1") == values("note: mean=1 of 3") == {}
+
+
+def test_shares_and_money():
+    found = extract("accuracy         : 9/10 = 90%  (95% Wilson 60-98%)\ntotal cost : $0.010   mean/task=$0.001\nretries : 0.5   tool errors: 1")
+    assert {n: (m.value, m.unit) for n, m in found.metrics.items()} == {
+        "accuracy": (90, "%"), "total_cost": (0.01, "$"), "mean/task": (0.001, "$"), "retries": (0.5, None), "tool_errors": (1, None)
+    }  # fmt: skip
+    assert values("done: 9/10\nstep: 9/10 = 90% of all") == {}
+
+
+SECTIONS = """threads: 4
+=== knn (n=10) ===
+accuracy: 90
+hits: 7
+
+---- Range query ----
+accuracy: 80
+accuracy: 85
+overall accuracy: 87
+total misses: 3
+"""
+
+
+def test_sections_that_repeat_names():
+    found = extract(SECTIONS)
+    assert {name: metric.value for name, metric in found.metrics.items()} == {
+        "threads": 4, "knn_accuracy": 90, "knn_hits": 7, "range_query_accuracy": 85, "overall_accuracy": 87, "total_misses": 3
+    }  # fmt: skip
+    assert found.metrics["range_query_accuracy"].count == 2
+    more = SECTIONS.replace("hits: 7", "total misses: 9")  # each section has its own total
+    assert values(more)["knn_total_misses"] == 9 and values(more)["range_query_total_misses"] == 3
+    more = values(SECTIONS.replace("hits: 7", "total hits: 7").replace("total misses", "misses"))
+    assert more["knn_total_hits"] == 7 and more["range_query_misses"] == 3
+    assert values("tps: 1\n=== a ===\ntps: 2\n=== b ===\nerrors: 0") == {"tps": 2, "errors": 0}
+
+
+@pytest.mark.parametrize(
+    "headings",
+    [["setup", "results"], ["run 1", "run 2", "run 3"], ["Iteration 1 of 2", "Iteration 2 of 2"], [f"q{i}" for i in range(31)], ["q1", "q1"]],
+)
+def test_headings_that_are_not_sections(headings):
+    text = "".join(f"=== {h} ===\n{'seed: 1' if h == 'setup' else 'tps: 5'}\n" for h in headings)
+    found = extract(text).metrics
+    assert set(found) <= {"tps", "seed"} and found["tps"].count == headings.count("results") + len([h for h in headings if h not in ("setup", "results")])
+
+
+def test_queries_are_sections():
+    assert values("".join(f"=== Q{i} ===\ntime: {i} ms\n" for i in range(1, 23)))["q22_time"] == 22
+
+
+LOG = """Config:
+{
+  "retries": 8,
+  "seed": 1
+}
+[1/2] asking
+{
+  "lat": 40.4,
+  "seed": 1
+}
+[2/2] asking
+{
+  "count": 3
+}
+"""
+
+
+def test_data_in_a_log_is_left_out():
+    found = extract(LOG)
+    assert found.metrics == {} and len(found.warnings) == 1
+    assert found.warnings[0].startswith("left out retries, seed, lat and 1 more: ") and "--metric" in found.warnings[0]
+    assert values(LOG, only=["count"]) == {"count": 3} and extract(LOG, only=["count"]).warnings == []
+    assert "left out retries, seed, count: " in extract(LOG, ignore=["lat"]).warnings[0]
+    assert values(LOG + "tps: 5\n") == {"tps": 5}
+    assert values(LOG + '{"count": 4}\n') == {"count": 4}  # on a line of its own, it is a result
+    pattern = compile_pattern(r"tries=retries\D+(\d+)")
+    assert extract(LOG, patterns=[pattern]).warnings == []
+
+
+def test_json_results_are_not_data():
+    import re
+
+    objects = re.findall(r"^\{.*?^\}", LOG, re.MULTILINE | re.DOTALL)
+    assert values("\n".join(objects)) == {"retries": 8, "seed": 1, "lat": 40.4, "count": 3}  # nothing but JSON
+    assert values("done\n" + "\n".join(objects[:2])) == {"retries": 8, "seed": 1, "lat": 40.4}  # settings, then results
+    loop = "".join(f'run {i}\n{{\n "tps": {i},\n "lat": 1\n}}\n' for i in range(5))
+    assert values(loop) == {"tps": 4, "lat": 1}
+    assert values(loop + '{\n "lat": 2,\n "errors": 1\n}\n')["errors"] == 1  # the same kind, with one more name
+
+
+def test_objects_that_belong_together():
+    def printed(*objects):
+        return "log\n" + "\n".join(json.dumps(o, indent=1) for o in objects)
+
+    assert values(printed({"seed": 1}, {"tps": 5})) == {"seed": 1, "tps": 5}  # settings, then results
+    assert values(printed({"a": 1}, {"b": 2}, {"a": 3, "b": 4})) == {"a": 3, "b": 4}
+    assert values(printed({"a": 1, "x": 1}, {"b": 2}, {"a": 3, "b": 4}, {"x": 5})) == {"a": 3, "b": 4, "x": 5}
+    assert values(printed({"event": "start"}, {"event": "stop"}, {"tps": 5})) == {"tps": 5}
+    assert values(printed({"a": 1}, {"b": 2}, {"c": 3})) == {}
+    ycsb = [("OVERALL", "RunTime(ms)", 9), ("READ", "Operations", 5), ("READ", "MaxLatency(us)", 7)]
+    ycsb = [dict(zip(("metric", "measurement", "value"), row, strict=True)) for row in ycsb]
+    assert values(printed(*ycsb)) == {"runtime": 9, "read_operations": 5, "read_latency_max": 7}
+
+
+def test_a_name_that_is_also_a_result_is_not_left_out():
+    found = extract(LOG + "lat: 3\n")
+    assert found.metrics["lat"].value == 3 and "left out retries, seed, count: " in found.warnings[0]
+
+
+def test_an_indented_line_repeated_for_every_item():
+    line = "    cost: 0.5\n"
+    assert values(line * 20) == {"cost": 0.5}
+    found = extract(line * 21 + "tps: 5\n")
+    assert list(found.metrics) == ["tps"] and "left out cost: " in found.warnings[0]
+    assert extract(line * 21, only=["cost"]).metrics["cost"].count == 21
+    assert values(line * 21 + "cost: 9\n") == {"cost": 9}  # the total, at the left margin
+    assert values("loss: 0.5\n" * 100) == {"loss": 0.5}
+
+
+def test_long_lines_are_read_in_time():
+    lines = ["=" * 2000, "== " + "a = " * 480, "a b c d e f: " + "mean=1 " * 280, "latency: " + "x=1  " * 380 + "!", "==" + " " * 1990 + "x"]
+    started = time.perf_counter()
+    extract("\n".join(lines * 40))
+    assert time.perf_counter() - started < 5
