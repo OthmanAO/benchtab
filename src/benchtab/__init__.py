@@ -1,6 +1,6 @@
 """benchtab: a self-filling results table for benchmark runs."""
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 # One place for every user-visible name, so env vars and folders never drift (D21).
 NAME = "benchtab"

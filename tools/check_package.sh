@@ -2,6 +2,7 @@
 # Installs a built package on its own, away from the source folder, and uses it once.
 #   uv build && tools/check_package.sh dist/*.whl
 set -eu
+: "${1:?name the package to check, e.g. dist/*.whl}"
 for package; do
   package=$(cd "$(dirname "$package")" && pwd)/$(basename "$package")
   work=$(mktemp -d)
