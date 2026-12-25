@@ -57,6 +57,29 @@ If a benchmark reads its settings from a file, as in `fio job.fio`, those settin
 
 This works for `.json`, `.toml`, `.ini`, `.cfg`, `.conf`, `.properties` and `.fio` files named on the command line, and for YCSB workloads after `-P`. YAML needs PyYAML: `uv tool install --with pyyaml benchtab`. Passwords in these files are redacted by their name. `--no-parse-args` turns this off.
 
+### Defaults for a project
+
+Put options you would otherwise repeat in a file called `.benchtab.toml`, in the main folder of your project. Every part is optional:
+
+```toml
+[metrics]
+regex = { load_time = 'loaded in ([\d.]+) ms' }   # single quotes, so \d works
+
+[columns]
+default = ["threads", "throughput"]               # for benchtab ls
+rename = { events_per_sec = "throughput" }        # also changes how older runs are shown
+
+[watch]
+record = ["mybench"]                              # programs to record in scripts
+
+[params]
+bool_flags = ["--verbose"]                        # flags without a value
+config_flags = ["-P"]                             # the file after this flag holds settings
+redact = ["--license"]                            # never store the value of this flag
+```
+
+Options you type win over the file. `benchtab ls --cols all` shows every column again, and `benchtab where` says which file is used. Nothing in the file can run a command.
+
 ### Bring your spreadsheet
 
 ```bash

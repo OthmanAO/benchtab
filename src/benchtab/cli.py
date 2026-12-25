@@ -30,8 +30,9 @@ from pathlib import Path
 
 from .capture import CaptureError, Facts, Outcome, exit_like, gather, hold_signals, join_parent, launch
 from .config import read_settings
-from .extract import compile_pattern, extract
+from .extract import Pattern, compile_pattern, extract
 from .parse import format_numbers, importance, label_params, normalize_name, parse_argv, scrub_text, split_unit, to_display
+from .project import Project, ProjectError, find_project, read_project
 from .store import Run, Store, StoreError, find_store, short_id
 from .watch import WatchError, find_programs, stand_ins, without_stand_ins
 
@@ -53,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
 
             from_view = (ViewError, SheetError)
         return args.command(args) or 0
-    except (Problem, StoreError, CaptureError, WatchError, *from_view) as exc:
+    except (Problem, StoreError, CaptureError, WatchError, ProjectError, *from_view) as exc:
         say(str(exc))
         return 2
     except KeyboardInterrupt:
@@ -83,7 +84,7 @@ def _run(args: argparse.Namespace) -> None:
     os.environ["PATH"] = without_stand_ins(os.environ.get("PATH", os.defpath))
     try:
         _, outcome, _ = _record(args, command)
-    except (Problem, StoreError, CaptureError) as exc:  # all from before the benchmark started
+    except (Problem, StoreError, CaptureError, ProjectError) as exc:  # all from before the benchmark started
         if not args.messages:
             raise
         # The script around us doesn't know about benchtab, so its benchmark runs anyway.
@@ -97,12 +98,19 @@ def _watch(args: argparse.Namespace) -> None:
     command = _command(args, "watch --record sysbench -- ./sweep.sh")
     names = _names(args.record)
     path = os.environ["PATH"] = without_stand_ins(os.environ.get("PATH", os.defpath))
-    programs = find_programs(names, path)
+    project = _project(args)
+    usual = [] if names else [name for name in project.record if shutil.which(name, path=path)]
+    if project.record and not names and not usual:
+        raise Problem(f"none of the programs to record in {_shown(project)} is on your PATH: {', '.join(project.record)}")
+    programs = find_programs(names or usual, path)
     store, _ = _open_store(args)
     store.check_writable()
     if not names and not args.quiet:
-        say(f"recording calls to {', '.join(programs)}; choose others with --record")
+        source = f" (from {_shown(project)})" if usual else ""
+        say(f"recording calls to {', '.join(programs)}{source}; choose others with --record")
     options = ["--dir", str(store.path.absolute()), *_options_for_calls(args)]
+    if project.path:  # the script may call a benchmark from a folder outside the project
+        options += ["--settings", str(project.path)]
     with stand_ins(programs, options, path, store.path) as made:
         run, outcome, warnings = _record(args, command, watch_path=made.path)
         messages = Counter(text for text in made.messages if text not in warnings)
@@ -152,6 +160,7 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
     """
     # Everything that can go wrong is checked before the benchmark starts.
     store, warning = _open_store(args)
+    project = _project(args)
     try:
         patterns = [compile_pattern(spec) for spec in args.metric_regex]
         from_env = label_params(os.environ, (), ENV_PREFIX + "PARAM_")
@@ -159,21 +168,23 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
     except ValueError as exc:
         raise Problem(str(exc)) from exc
     store.check_writable()
-    if args.redact:
-        store.add_redactions(args.redact)
-    line = parse_argv(command, args.bool_flag, args.program, store.load_settings().get("redact", []))
+    patterns = _choose(project, args, patterns)
+    redact = _redactions(store, [*args.redact, *project.redact])
+    line = parse_argv(command, [*args.bool_flag, *project.bool_flags], args.program, redact)
     run = Run(program=line.program, command=command)
-    settings = read_settings([] if args.no_parse_args else command[line.start :], line.path)
+    settings = read_settings([] if args.no_parse_args else command[line.start :], line.path, project.config_flags)
     run.params = {**({} if args.no_parse_args else line.params), **settings.params, **labels}
 
     facts = gather(
         Path.cwd(), line.path, store=store.path, repos=args.repo, env_names=args.env, build_info=args.build_info
     )
     run.code, run.machine, run.deps = facts.code, facts.machine, facts.deps
+    if project.sha256:
+        run.deps["project"] = {"sha256": project.sha256}
     warnings = list(dict.fromkeys(filter(None, [warning, *facts.warnings])))
     if not warnings and "branch" not in facts.code:
         warnings = ["not in a git repository, so the code version is not recorded"]
-    warnings += settings.warnings
+    warnings += project.warnings + settings.warnings
     if settings.incomplete:
         facts.incomplete.append("config_truncated")
     warnings = [f"warning: {text}" for text in warnings]
@@ -205,6 +216,22 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
     if held and outcome.signal is None:
         outcome.signal = held[0]  # Ctrl-C while saving is meant for the loop around us
     return run, outcome, warnings
+
+
+def _choose(project: Project, args: argparse.Namespace, patterns: list[Pattern]) -> list[Pattern]:
+    """The project's patterns, unless the options say otherwise, and those of the options."""
+    only, not_wanted = ({normalize_name(n) for n in names} for names in (args.metric, args.ignore_metric))
+    not_wanted |= {pattern.name for pattern in patterns}
+    return [p for p in project.patterns if p.name not in not_wanted and (not only or p.name in only)] + patterns
+
+
+def _redactions(store: Store, names: list[str]) -> list[str]:
+    """Remember these names in the store, and return every name it knows."""
+    known = store.load_settings().get("redact", [])
+    if not set(names) <= set(known):
+        store.add_redactions(names)
+        known = store.load_settings()["redact"]
+    return known
 
 
 def _fill(run: Run, facts: Facts, outcome: Outcome, args: argparse.Namespace, patterns: list) -> list[str]:
@@ -253,7 +280,9 @@ def _ls(args: argparse.Namespace) -> None:
     chosen = _selection(args)
     if args.sort and chosen.records:
         chosen.records = view.sort(chosen.records, args.sort, args.desc)
-    view.show_runs(_screen(), chosen, _names(args.cols))
+    wanted = _names(args.cols)
+    every = [name.lower() for name in wanted] == ["all"]
+    view.show_runs(_screen(), chosen, [] if every else wanted, [] if every else _project(args).default)
 
 
 def _selection(args: argparse.Namespace):
@@ -272,7 +301,7 @@ def _compare(args: argparse.Namespace) -> None:
     from . import view
 
     store, _ = _open_store(args)
-    aliases = store.load_aliases()
+    aliases = _aliases(store, args)
     ids = dict.fromkeys(store.resolve(ref) for ref in args.runs)
     view.show_comparison(_screen(), [view.read(store.load(i), aliases) for i in ids])
 
@@ -283,8 +312,21 @@ def _records(args: argparse.Namespace) -> list:
     store, warning = _open_store(args)
     if warning:
         say(f"warning: {warning}")
-    aliases = store.load_aliases()
+    aliases = _aliases(store, args)
     return [view.read(run, aliases) for run in store.iter_runs(warn=say)]
+
+
+def _aliases(store: Store, args: argparse.Namespace) -> dict[str, str]:
+    """The names to show instead of others: old -> new. Those from `import --rename` come
+    first, like every option, and the project's names apply to the result."""
+    project, stored = _project(args), store.load_aliases()
+    for text in project.warnings:
+        say(f"warning: {text}")
+    ours = project.rename
+    for old, new in stored.items():
+        if old in ours and ours.get(new, new) != ours[old]:
+            say(f"warning: {old} is shown as {new}, because of an earlier import --rename; to change it, rename {new} in {_shown(project)}")
+    return ours | {old: ours.get(new, new) for old, new in stored.items()}
 
 
 def _screen():
@@ -313,7 +355,7 @@ def _import(args: argparse.Namespace) -> None:
             raise Problem(f"--rename needs OLD=NEW, got {text!r}")
         options.rename[old.strip()] = new.strip()
 
-    aliases, runs = store.load_aliases(), list(store.iter_runs(warn=say))
+    aliases, runs = _aliases(store, args), list(store.iter_runs(warn=say))
     known: dict[str, str] = {}
     for run in runs:
         if run.source == "run" and args.program in (None, run.program):
@@ -342,6 +384,7 @@ def _import(args: argparse.Namespace) -> None:
         say(f"nothing was imported: this was a trial. {_count(len(found.runs))} to import{already}")
         return
     store.check_writable()
+    _redactions(store, _project(args).redact)
     done = 0
     try:
         for run in found.runs:
@@ -398,6 +441,15 @@ def _names(groups: list[str]) -> list[str]:
 # --- The store ---------------------------------------------------------------
 
 
+def _project(args: argparse.Namespace) -> Project:
+    chosen = getattr(args, "settings", None)
+    return read_project(Path(chosen) if chosen else find_project())
+
+
+def _shown(project: Project) -> str:
+    return os.path.relpath(project.path)
+
+
 def _open_store(args: argparse.Namespace) -> tuple[Store, str | None]:
     path, warning = find_store(args.dir)
     return Store(path), warning
@@ -415,6 +467,8 @@ def _where(args: argparse.Namespace) -> None:
     print(store.path, flush=True)  # alone on stdout, for cd "$(benchtab where)"
     runs, trashed = len(store.ids()), len(store.trashed_ids())
     say(f"{_count(runs)}, {_bytes(store.size())}{f', {trashed} more in the trash' if trashed else ''}")
+    if path := find_project():
+        say(f"settings from {path}")
 
 
 def _rm(args: argparse.Namespace) -> None:
@@ -507,12 +561,13 @@ def _parser() -> argparse.ArgumentParser:
     run = add("run", _run, "Run a benchmark and record it.", usage=f"{NAME} run [options] [--] COMMAND [ARG ...]")
     run.add_argument("--program", metavar="NAME", help="name of the program in the table")
     run.add_argument("--messages", help=argparse.SUPPRESS)  # for `watch`: a file for everything we would print
+    run.add_argument("--settings", help=argparse.SUPPRESS)  # for `watch`: its .benchtab.toml
     watch = add(
         "watch", _watch, "Run a script and record each benchmark it calls, without changing the script.",
         usage=f"{NAME} watch [--record NAME] [options] [--] COMMAND [ARG ...]",
     )  # fmt: skip
     watch.add_argument("--record", metavar="NAME", **many, help="record calls to this program (repeatable; default: known benchmarks)")
-    watch.set_defaults(messages=None, program=None)
+    watch.set_defaults(messages=None, program=None, settings=None)
     for command in (run, watch):  # `watch` hands them to the runs it records
         command.add_argument("--param", metavar="NAME=VALUE", **many, help="record a parameter, or replace one")
         command.add_argument("--metric", metavar="NAME", **many, help="record only this metric (repeatable)")
@@ -537,7 +592,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--all", action="store_true", help="include failed and interrupted runs")
         command.add_argument("--where", metavar="CONDITION", **many, help="e.g. threads=8, 'tps>1000' or 'note~baseline' (repeatable)")
         command.add_argument("--since", metavar="WHEN", help="an age such as 7d or 12h, or a date")
-    ls.add_argument("--cols", metavar="A,B,C", **many, help="show these columns")
+    ls.add_argument("--cols", metavar="A,B,C", **many, help="show these columns, or all")
     ls.add_argument("--sort", metavar="COLUMN", help="smallest first (default: by time)")
     ls.add_argument("--desc", action="store_true", help="with --sort: largest first")
 

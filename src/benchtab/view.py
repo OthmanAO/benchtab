@@ -31,6 +31,10 @@ class ViewError(Exception):
     """A question about the runs that can't be answered, with a message fit for one line."""
 
 
+class NoColumn(ViewError):
+    pass
+
+
 # --- Records -----------------------------------------------------------------
 
 
@@ -47,10 +51,8 @@ class Record:
 
 
 def read(run: Run, aliases: Mapping[str, str]) -> Record:
-    def rename(name: str) -> str:
-        return aliases.get(normalize_name(name), name)
-
-    shown = {rename(name): to_display(m.value, m.unit) for name, m in run.metrics.items()}
+    params, metrics = _renamed(run.params, aliases), _renamed(run.metrics, aliases)
+    shown = {metrics[name]: to_display(m.value, m.unit) for name, m in run.metrics.items()}
     code, machine = run.code, run.machine
     facts = {
         "run": short_id(run.id),
@@ -62,6 +64,7 @@ def read(run: Run, aliases: Mapping[str, str]) -> Record:
         "branch": code.get("branch"),
         "dirty": _yes_no(code.get("dirty")),
         "program_sha256": (code.get("program") or {}).get("sha256"),
+        "settings_sha256": (run.deps.get("project") or {}).get("sha256"),  # .benchtab.toml
         "host": str(machine.get("hostname") or "").split(".")[0] or None,  # laptops gain and lose .local
         "os": machine.get("os"),
         "kernel": machine.get("kernel"),
@@ -76,12 +79,23 @@ def read(run: Run, aliases: Mapping[str, str]) -> Record:
         facts[f"repo.{name}.dirty"] = _yes_no(repo.get("dirty"))
     return Record(
         run,
-        {rename(name): str(value) for name, value in run.params.items()},
+        {params[name]: str(value) for name, value in run.params.items()},
         {name: value for name, (value, _) in shown.items()},
         {name: unit for name, (_, unit) in shown.items()},
         facts,
-        {rename(name): m for name, m in run.metrics.items()},
+        {metrics[name]: m for name, m in run.metrics.items()},
     )
+
+
+def _renamed(names: Iterable[str], aliases: Mapping[str, str]) -> dict[str, str]:
+    """The name to show for each of a run's names. One that is taken in this run is not
+    used, because one of the two values would disappear."""
+    shown = {name: name for name in names}
+    for name in shown if aliases else ():
+        new = aliases.get(normalize_name(name), name)
+        if new not in shown and new not in shown.values():
+            shown[name] = new
+    return shown
 
 
 def _commit(code: Mapping) -> str | None:
@@ -112,7 +126,7 @@ def finder(records: list[Record], wanted: str) -> tuple[str, set[str], Callable[
         return "fact", {wanted}, lambda r: next((r.run.metrics[x].count for x in metrics if x in r.run.metrics), None)
     close = difflib.get_close_matches(key, every, n=3)
     hint = f"did you mean {' or '.join(close)}?" if close else f"there are: {', '.join(list(every)[:20])}"
-    raise ViewError(f"no column {wanted!r}; {hint}")
+    raise NoColumn(f"no column {wanted!r}; {hint}")
 
 
 # --- Choosing runs -----------------------------------------------------------
@@ -415,8 +429,8 @@ def _id_texts(records: list[Record]) -> list[str]:
     return [f"{short_id(r.run.id)} {marks(r)}".rstrip() for r in records]
 
 
-def show_runs(screen: Screen, chosen: Selection, wanted: list[str] = ()) -> None:
-    """`benchtab ls`."""
+def show_runs(screen: Screen, chosen: Selection, wanted: list[str] = (), default: list[str] = ()) -> None:
+    """`benchtab ls`. `wanted` are the columns of --cols, `default` those of the project."""
     records = chosen.records
     if not records:
         screen.line("No runs to show." if chosen.hidden else "No runs yet. Record one with: benchtab run -- COMMAND")
@@ -427,6 +441,9 @@ def show_runs(screen: Screen, chosen: Selection, wanted: list[str] = ()) -> None
     ids = Column("run", "fact", _id_texts(records))
     lead, same, notes = [Column("when", "fact", [_when(r.run) for r in records])], [], []
     metrics = metric_columns(records)
+    about_default = []
+    if default and not wanted:
+        wanted, about_default = _default_columns(records, default)
     if wanted:
         middle, metrics = _wanted_columns(records, wanted, metrics), []
     else:
@@ -462,8 +479,30 @@ def show_runs(screen: Screen, chosen: Selection, wanted: list[str] = ()) -> None
     screen.same(same, len(records))
     for text in _notes(records, columns):
         screen.line(text, "yellow" if text.startswith("warning") else "dim")
-    for text in chosen.hidden:
+    for text in about_default + chosen.hidden:
         screen.line(text, "dim")
+
+
+def _default_columns(records: list[Record], names: list[str]) -> tuple[list[str], list[str]]:
+    """Those of the project's columns that these runs have, and what the reader should
+    know: a setting that differs must not stay hidden without a word."""
+    wanted, absent, notes, shown = [], [], [], set()
+    for name in names:
+        try:
+            shown |= finder(records, name)[1]
+            wanted.append(name)
+        except NoColumn:
+            absent.append(name)
+        except ViewError as exc:
+            notes.append(str(exc))
+    if absent:
+        notes.append(f"default columns that these runs don't have: {', '.join(absent)}")
+    if wanted:
+        differ = [c.name for c in param_columns(records) + _varying_facts(records)[0] if not c.constant() and c.name not in shown]
+        more = f" (+{len(differ) - 8} more)" if len(differ) > 8 else ""
+        also = f"; also different: {', '.join(differ[:8])}{more}" if differ else ""
+        notes.append(f"columns chosen by .benchtab.toml{also}; --cols all shows every column")
+    return wanted, notes
 
 
 def _wanted_columns(records: list[Record], wanted: list[str], metrics: list[Column]) -> list[Column]:

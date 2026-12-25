@@ -17,6 +17,7 @@ import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from .parse import CONFIG_PREFIX, REDACTED, is_known_unit, is_secret_name, normalize_name, split_unit, to_display
 from .store import Metric
@@ -51,13 +52,22 @@ class _Found(dict):
             self[name] = Metric(number, unit, self[name].count + 1 if name in self else 1)
 
 
+class Pattern(NamedTuple):
+    """How to read one metric, from `compile_pattern` or `.benchtab.toml`."""
+
+    name: str
+    regex: re.Pattern
+    source: str  # for messages
+    required: bool  # warn when nothing matches; a project's patterns may be for another program
+
+
 def extract(
     stdout: str,
     stderr: str = "",
     params: Mapping[str, str] | None = None,
     only: Iterable[str] = (),
     ignore: Iterable[str] = (),
-    patterns: Iterable[tuple[str, re.Pattern]] = (),
+    patterns: Iterable[Pattern] = (),
 ) -> Extraction:
     """Find the metrics in a finished run's output. stdout wins over stderr.
 
@@ -79,30 +89,37 @@ def extract(
     if len(metrics) > MAX_METRICS:
         warnings.append(f"found {len(metrics)} metrics, kept the first {MAX_METRICS}; use --metric NAME to choose")
         metrics = dict(list(metrics.items())[:MAX_METRICS])
-    for name, pattern in patterns:
-        matches = [m for lines in streams for m in pattern.finditer("\n".join(lines))]
+    for name, regex, source, required in patterns:
+        matches = [m for lines in streams for m in regex.finditer("\n".join(lines))]
         if not matches:
-            warnings.append(f"--metric-regex {name}: no match in the output")
+            if required:
+                warnings.append(f"{source} {name}: no match in the output")
             continue
         try:
             metrics[name] = Metric(float(matches[-1][1].replace(",", "")), count=len(matches))
         except (ValueError, AttributeError):
-            warnings.append(f"--metric-regex {name}: {matches[-1][1]!r} is not a number")
+            warnings.append(f"{source} {name}: {matches[-1][1]!r} is not a number")
     return Extraction(metrics, warnings)
 
 
-def compile_pattern(spec: str) -> tuple[str, re.Pattern]:
+def compile_pattern(spec: str) -> Pattern:
     """Check one `--metric-regex NAME=REGEX` before the benchmark starts."""
     name, eq, regex = spec.partition("=")
     if not eq or not normalize_name(name):
         raise ValueError(f"--metric-regex needs NAME=REGEX, got {spec!r}")
+    return make_pattern(name, regex, "--metric-regex")
+
+
+def make_pattern(name: str, regex: str, source: str, required: bool = True) -> Pattern:
+    if not normalize_name(name):
+        raise ValueError(f"{source} {name!r} is not a name")
     try:
         pattern = re.compile(regex, re.MULTILINE)
     except re.error as e:
-        raise ValueError(f"--metric-regex {name}: {e}") from None
+        raise ValueError(f"{source} {name}: {e}") from None
     if not pattern.groups:
-        raise ValueError(f"--metric-regex {name}: put parentheses around the number, e.g. 'took (\\d+) ms'")
-    return normalize_name(name), pattern
+        raise ValueError(f"{source} {name}: put parentheses around the number, e.g. 'took (\\d+) ms'")
+    return Pattern(normalize_name(name), pattern, source, required)
 
 
 def _clean_lines(text: str) -> list[str]:
