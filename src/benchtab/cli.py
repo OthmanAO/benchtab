@@ -31,7 +31,7 @@ from pathlib import Path
 
 from . import shell
 from .capture import CaptureError, Facts, Outcome, exit_like, gather, hold_signals, join_parent, launch
-from .config import read_settings
+from .config import read_settings, read_stdin
 from .extract import Pattern, compile_pattern, extract
 from .parse import format_numbers, importance, label_params, normalize_name, parse_argv, scrub_text, split_unit, to_display
 from .project import Project, ProjectError, find_project, read_project
@@ -233,11 +233,17 @@ def _record(args: argparse.Namespace, command: list[str], watch_path: str | None
     settings = read_settings([] if args.no_parse_args else command[line.start :], line.path, project.config_flags)
     run.params = {**({} if args.no_parse_args else line.params), **settings.params, **labels}
     results = find_results(command[line.start :], line.path)
+    if stdin := read_stdin():
+        run.params.setdefault("stdin", stdin[0])
+        if stdin[1]:  # so that a change in the script shows in the table
+            run.params.setdefault("stdin_hash", stdin[1][:8])
 
     facts = gather(
         Path.cwd(), line.path, store=store.path, repos=args.repo, env_names=args.env, build_info=args.build_info
     )
     run.code, run.machine, run.deps = facts.code, facts.machine, facts.deps
+    if stdin:
+        run.deps["stdin"] = {"path": stdin[0], "sha256": stdin[1]}
     if project.sha256:
         run.deps["project"] = {"sha256": project.sha256}
     warnings = list(dict.fromkeys(filter(None, [warning, *facts.warnings])))
