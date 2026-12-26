@@ -143,3 +143,5 @@ Runs are stored on your computer only, inside the repository's `.git/benchtab` (
 Update with `uv tool upgrade benchtab`, remove with `uv tool uninstall benchtab`. Your runs stay where they are.
 
 Linux and macOS only. On Windows, use WSL.
+
+Something missing or wrong? [Open an issue](https://github.com/OthmanAO/benchtab/issues) with the command and what benchtab printed. Remove anything private first.

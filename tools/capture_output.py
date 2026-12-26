@@ -14,8 +14,8 @@ Output (one folder per LABEL, default tests/fixtures/outputs/LABEL/ next to this
     meta.json    command line, exit code, wall time, OS, optional tool version
 
 The output still shows live in your terminal. Standard library only, Python 3.8+,
-so lab mates can run this single file on any Linux or macOS machine and send
-back the folder.
+so this single file runs on any Linux or macOS machine, and the folder can be
+sent back.
 
 Before sharing a folder, read it: benchmark output can contain hostnames,
 paths or connection strings. Edit or delete anything private.

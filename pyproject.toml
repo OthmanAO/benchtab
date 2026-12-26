@@ -26,6 +26,10 @@ classifiers = [
   "Topic :: System :: Benchmark",
 ]
 
+[project.urls]
+Repository = "https://github.com/OthmanAO/benchtab"
+Issues = "https://github.com/OthmanAO/benchtab/issues"
+
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyyaml>=6"]  # PyYAML is optional: without it, YAML config files are only hashed
 
