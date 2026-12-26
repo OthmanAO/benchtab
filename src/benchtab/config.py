@@ -5,10 +5,12 @@ parameters `cfg.bs`, `cfg.iodepth`, ...
     parse     by extension: JSON, TOML, YAML, INI-like, Java properties
     flatten   sections and nesting become dotted names
 
+A file passed as standard input, as in `duckdb < q.sql`, is recorded by its name and hash.
 A file that can't be read is recorded by its hash with one warning. Nothing here may stop
 the benchmark.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -26,6 +28,7 @@ MAX_FILES = 10
 MAX_KEYS = 200  # per file
 MAX_VALUE = 200  # characters
 MAX_DEPTH = 8
+MAX_STDIN = 100_000_000  # bytes to hash; takes about 0.1 s
 
 EXTENSIONS = {".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".conf", ".fio", ".properties"}
 
@@ -111,6 +114,31 @@ def read_settings(args: list[str], program: str, config_flags: Iterable[str] = (
         found._names[name] = [prefix + key for key in values]
         found.params |= {prefix + key: value for key, value in values.items()}
     return found
+
+
+def read_stdin() -> tuple[str, str | None] | None:
+    """The name and hash of the file that is our standard input, and so the program's.
+    Nothing is taken from it: the program still reads all of it."""
+    try:
+        info = os.fstat(0)
+        # Somewhere in the middle, it is the list a `while read` loop around us works through.
+        if not stat.S_ISREG(info.st_mode) or os.lseek(0, 0, os.SEEK_CUR):
+            return None
+        digest, at = hashlib.sha256(), 0
+        while info.st_size <= MAX_STDIN and (data := os.pread(0, 1 << 20, at)):
+            digest.update(data)
+            at += len(data)
+        name = "(inline)"  # the shell's own temporary file for `<< EOF`
+        if info.st_nlink:
+            if hasattr(fcntl, "F_GETPATH"):
+                name = os.fsdecode(fcntl.fcntl(0, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0"))
+            else:
+                name = os.readlink("/proc/self/fd/0")
+            here = os.path.realpath(os.curdir)
+            name = os.path.relpath(name, here) if name.startswith(here + "/") else name
+        return name, digest.hexdigest() if info.st_size <= MAX_STDIN else None
+    except (OSError, ValueError):
+        return None
 
 
 def file_state(name: str) -> tuple | None:

@@ -57,6 +57,14 @@ It shows each changed line, asks first, keeps the original as `sweep.sh.orig`, a
 
 A script also gets past `watch` if it uses `sudo` or changes `PATH`. Put `benchtab run --` in front of such a call yourself.
 
+### Timing SQL queries
+
+```bash
+benchtab run -- duckdb my.db < queries.sql
+```
+
+With `.timer on` at the top of `queries.sql`, you get `query_1_time`, `query_2_time` and so on, in the order of the statements, and `total_time`. The name of the script and a short hash of it are recorded too, so you can tell runs of a changed script apart. This works for any program that reads a file with `<`.
+
 ### Settings in config files
 
 If a benchmark reads its settings from a file, as in `fio job.fio`, those settings become columns too: `cfg.iodepth`, `cfg.global.size`. In `--where` and `--cols` you can leave out the front part: `--where iodepth=32`.
@@ -65,7 +73,7 @@ This works for `.json`, `.toml`, `.ini`, `.cfg`, `.conf`, `.properties` and `.fi
 
 ### Which numbers become results
 
-benchtab knows the output of pgbench, sysbench, fio, redis-benchmark, memtier_benchmark, YCSB, db_bench and Google Benchmark. For any other program it reads these, and leaves the rest of the text alone:
+benchtab knows the output of pgbench, sysbench, fio, redis-benchmark, memtier_benchmark, YCSB, db_bench, Google Benchmark and DuckDB's `benchmark_runner`, and the times that `.timer on` prints in the DuckDB and SQLite shells. For any other program it reads these, and leaves the rest of the text alone:
 
 ```
 throughput: 5120 ops/s, errors: 0

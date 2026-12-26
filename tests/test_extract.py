@@ -443,3 +443,32 @@ def test_long_lines_are_read_in_time():
     started = time.perf_counter()
     extract("\n".join(lines * 40))
     assert time.perf_counter() - started < 5
+
+
+# --- SQL shells and DuckDB ---------------------------------------------------
+
+
+def test_sql_timer():
+    duckdb = "Run Time (s): real 0.418 user 0.373708 sys 0.044326\n│ 12 │\nRun Time (s): real 0.012 user 0.076075 sys 0.010866\n"
+    found = extract(duckdb).metrics
+    assert {n: (m.value, m.unit) for n, m in found.items()} == {
+        "total_time": (0.43, "s"), "cpu_time": (0.504975, "s"), "query_1_time": (0.418, "s"), "query_2_time": (0.012, "s")
+    }  # fmt: skip
+    assert values("2000000\nRun Time: real 0.241 user 0.238149 sys 0.002783\n") == {"total_time": 0.241, "cpu_time": 0.240932}
+    line = "Run Time: real 0.5 user 0.25 sys 0\n"
+    assert len(values(line * 100)) == 102
+    many = extract(line * 101)
+    assert {n: m.value for n, m in many.metrics.items()} == {"total_time": 50.5, "cpu_time": 25.25}
+    assert many.warnings == ["101 statements were timed; with more than 100, only the total is kept"]
+
+
+def test_duckdb_benchmark_runner():
+    rows = [("micro/simple-group", 1, "0.3"), ("micro/simple-group", 2, "0.1"), ("micro/simple-group", 3, "0.2"), ("tpch/q01", 1, "1.5"),
+            ("tpch/q02", 1, "0.5"), ("tpch/q02", 2, "TIMEOUT")]  # fmt: skip
+    table = "".join(f"benchmark/{name}.benchmark\t{run}\t{timing}\n" for name, run, timing in rows)
+    found = extract("", "name\trun\ttiming\n" + table)
+    assert {n: (m.value, m.unit) for n, m in found.metrics.items()} == {
+        "micro/simple_group_time": (0.2, "s"), "tpch/q01_time": (1.5, "s")
+    }  # fmt: skip
+    assert found.warnings == ["benchmark/tpch/q02.benchmark failed: TIMEOUT"]
+    assert values(table) == {}

@@ -19,6 +19,7 @@ import csv
 import json
 import math
 import re
+import statistics
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import NamedTuple
@@ -29,6 +30,7 @@ from .store import Metric
 MAX_METRICS = 500  # more than this is a log, not a result
 MAX_REPEATS = 20  # an indented line that comes back more often is about one item, not about the run
 MAX_SECTIONS = 30
+MAX_QUERIES = 100  # timed one by one; TPC-DS has 99
 MAX_LINE = 2000  # no tool prints a longer result line, except JSON
 
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
@@ -182,7 +184,7 @@ def _read_stream(lines: list[str], found: _Found) -> None:
     before = len(found)
     tools = _Found()
     for reader in (_read_pgbench, _read_sysbench, _read_redis, _read_memtier, _read_ycsb, _read_db_bench, _read_fio,
-                   _read_google_benchmark, _read_google_csv):  # fmt: skip
+                   _read_google_benchmark, _read_google_csv, _read_sql_timer, _read_duckdb_runner):  # fmt: skip
         reader(lines, tools)
     found.merge(tools)
     if len(found) == before:
@@ -516,6 +518,42 @@ def _read_sysbench(lines: list[str], found: _Found) -> None:
     for line in lines:
         if m := re.fullmatch(r"(?:approx\.\s+)?(\d+)(?:th)? percentile:\s+([\d.]+)(?:ms)?", line):
             found.put(f"latency_p{m[1]}", m[2], "ms")
+
+
+# --- SQL shells and DuckDB ---------------------------------------------------
+
+
+def _read_sql_timer(lines: list[str], found: _Found) -> None:
+    """`.timer on` in the DuckDB and SQLite shells: one line after every statement."""
+    pattern = re.compile(r"Run Time(?: \(s\))?: real ([\d.]+) user ([\d.]+) sys ([\d.]+)")
+    times = [tuple(map(float, m.groups())) for line in lines if (m := pattern.fullmatch(line))]
+    if not times:
+        return
+    found.put("total_time", round(sum(real for real, _, _ in times), 6), "s")
+    found.put("cpu_time", round(sum(user + system for _, user, system in times), 6), "s")
+    if len(times) > MAX_QUERIES:
+        found.warnings.append(f"{len(times)} statements were timed; with more than {MAX_QUERIES}, only the total is kept")
+    elif len(times) > 1:
+        for number, (real, _, _) in enumerate(times, 1):
+            found.put(f"query_{number}_time", real, "s")
+
+
+def _read_duckdb_runner(lines: list[str], found: _Found) -> None:
+    """DuckDB's benchmark_runner: a table of `name<tab>run<tab>timing`."""
+    if "name\trun\ttiming" not in lines:
+        return
+    timings: dict[str, list[float]] = {}
+    for line in lines:
+        if m := re.fullmatch(r"([^\t]+)\t\d+\t([\d.]+|[A-Z]+)", line):
+            name = normalize_name(m[1].removeprefix("benchmark/").removesuffix(".benchmark"))
+            if m[2].isalpha():  # ERROR, TIMEOUT or INCORRECT
+                found.warnings.append(f"{m[1]} failed: {m[2]}")
+                timings[name] = []
+            else:
+                timings.setdefault(name, []).append(float(m[2]))
+    for name, values in timings.items():
+        if values:
+            found.put(f"{name}_time", statistics.median(values), "s")
 
 
 # --- Tools that report several operations ------------------------------------
