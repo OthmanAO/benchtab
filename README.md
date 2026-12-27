@@ -132,7 +132,15 @@ benchtab needs one row per run. If one setting runs across the top (a column eac
 
 ### Where your runs are stored
 
-Runs are stored on your computer only, inside the repository's `.git/benchtab` (or `.benchtab` outside a repository). Passwords in arguments and environment variables are redacted. Program output and uncommitted changes to tracked files are stored as they are.
+Runs are stored on your computer only, inside the repository's `.git/benchtab` (or `.benchtab` outside a repository). Passwords in arguments and environment variables are redacted.
+
+So that you can tell later exactly which code ran, each run also keeps, as they are:
+
+- the program's output
+- uncommitted changes to files that git tracks
+- new text files under 1 MB that git neither tracks nor ignores
+
+Files that git ignores are never copied. New files that look secret (`.env`, `*.pem`, `*.key`, or `secret`, `credential`, `password` or `token` in the name) are recorded by a hash only. An API key inside a file with an ordinary name is copied, so keep keys in ignored files.
 
 ### Install
 
